@@ -1,0 +1,58 @@
+[package]
+name = "notifications"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[package.metadata.swarog]
+category = "services"
+
+# The notifications impl module: owns schema `notifications` (the per-user in-app
+# inbox) and provides the user-facing `User` capability (list/mark_read/delete).
+# [`Service::deliver_on`] is the single insert authority — it runs on a CALLER-OWNED
+# connection and never touches transaction control, so operator mail and the durable
+# fan-in share one implementation instead of growing two ways to address a user.
+# An impl crate — no OTHER module imports it; consumers would use `notificationsapi`.
+# `notificationsrpc` is its OWN glue (sanctioned): the edge register_server faces.
+[dependencies]
+lifecycle = { workspace = true }
+registry = { workspace = true }
+opsapi = { workspace = true }
+edge = { workspace = true }
+notificationsapi = { workspace = true }
+notificationsrpc = { workspace = true }
+bus = { workspace = true }
+# The server->client push MODEL: the inbox nudges a user's live sockets after a row lands.
+# A foundation leaf owning no socket — whether this process holds the sockets, hands the
+# message to the backplane or has no sink at all is `app::run`'s wiring, never this module's.
+push = { workspace = true }
+sqlx = { workspace = true }
+# The fan-in EVENT contracts and the scheduler one (events crates are importable by any
+# module; the impl crates are not).
+walletevents = { workspace = true }
+accountsevents = { workspace = true }
+friendsevents = { workspace = true }
+schedulerevents = { workspace = true }
+reviewevents = { workspace = true }
+# review's contract, for its verdict vocabulary only (`reviewapi::VERDICT_*`).
+reviewapi = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+futures = { workspace = true }
+tracing = { workspace = true }
+# The control-plane contract: `admin.rs` provides the user's Inbox tab and the purge backlog item.
+controlplane = { workspace = true }
+# The opaque paging cursor is base64url-no-pad over `"{created_at}|{id}"`.
+base64 = { workspace = true }
+# The operator dedup key is the SHA-256 of the portal's form-instance request id.
+sha2 = { workspace = true }
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time"] }
+
+[dev-dependencies]
+testdb = { workspace = true }
+# The durable plane, driven by hand: `asyncevents::testing::TestTransport` gives the fan-in
+# tests a REAL append + delivery pass with no background workers and no clock.
+asyncevents = { workspace = true }

@@ -1,0 +1,84 @@
+use super::*;
+
+/// An id of one admitted length is accepted at it and refused either side, at an even length
+/// too, which a hex decoder alone would accept.
+fn exact(probe: fn(usize) -> bool, len: usize) {
+    assert!(!probe(len), "{len} bytes must pass the id check");
+    for refused in [len + 1, len - 1, len + 2, len - 2] {
+        assert!(probe(refused), "{refused} bytes must be refused");
+    }
+}
+
+#[test]
+fn every_id_probe_refuses_around_its_one_admitted_length() {
+    exact(conformance_branch_head_repository_rejected, ID_HEX_BYTES);
+    exact(conformance_branch_head_branch_rejected, ID_HEX_BYTES);
+    exact(conformance_merged_heads_repository_rejected, ID_HEX_BYTES);
+    exact(conformance_default_branch_repository_rejected, ID_HEX_BYTES);
+    exact(conformance_public_read_repository_rejected, ID_HEX_BYTES);
+    exact(conformance_merged_heads_head_rejected, REVISION_HEX_BYTES);
+    exact(conformance_merged_heads_stop_at_rejected, REVISION_HEX_BYTES);
+    exact(conformance_merged_heads_candidate_rejected, REVISION_HEX_BYTES);
+    exact(conformance_delete_repository_rejected, ID_HEX_BYTES);
+    exact(conformance_members_repository_rejected, ID_HEX_BYTES);
+    exact(conformance_add_member_repository_rejected, ID_HEX_BYTES);
+    exact(conformance_change_member_repository_rejected, ID_HEX_BYTES);
+    exact(conformance_remove_member_repository_rejected, ID_HEX_BYTES);
+    exact(conformance_protect_repository_rejected, ID_HEX_BYTES);
+    exact(conformance_set_visibility_repository_rejected, ID_HEX_BYTES);
+    exact(conformance_pin_repository_rejected, ID_HEX_BYTES);
+    exact(conformance_unpin_repository_rejected, ID_HEX_BYTES);
+    exact(conformance_locks_repository_rejected, ID_HEX_BYTES);
+    exact(conformance_public_locks_repository_rejected, ID_HEX_BYTES);
+    exact(conformance_users_repository_rejected, ID_HEX_BYTES);
+    exact(conformance_public_users_repository_rejected, ID_HEX_BYTES);
+}
+
+/// A capped field passes at its cap and is refused one byte over it.
+fn capped(probe: fn(usize) -> bool, cap: usize) {
+    assert!(!probe(cap), "{cap} bytes must pass");
+    assert!(probe(cap + 1), "{} bytes must be refused", cap + 1);
+}
+
+#[test]
+fn every_user_probe_refuses_one_byte_over_its_cap() {
+    capped(conformance_create_name_rejected, MAX_NAME_BYTES);
+    capped(conformance_create_description_rejected, MAX_DESCRIPTION_BYTES);
+    capped(conformance_delete_confirm_name_rejected, MAX_NAME_BYTES);
+    capped(conformance_list_cursor_rejected, MAX_CURSOR_BYTES);
+    capped(conformance_add_member_handle_rejected, MAX_HANDLE_BYTES);
+    capped(conformance_add_member_role_rejected, MAX_ROLE_BYTES);
+    capped(conformance_change_member_user_rejected, MAX_USER_ID_BYTES);
+    capped(conformance_change_member_role_rejected, MAX_ROLE_BYTES);
+    capped(conformance_change_member_shown_role_rejected, MAX_ROLE_BYTES);
+    capped(conformance_remove_member_user_rejected, MAX_USER_ID_BYTES);
+    capped(conformance_remove_member_shown_role_rejected, MAX_ROLE_BYTES);
+    capped(conformance_protect_branch_rejected, MAX_BRANCH_NAME_BYTES);
+    capped(conformance_locks_branch_rejected, MAX_BRANCH_NAME_BYTES);
+    capped(conformance_locks_cursor_rejected, MAX_CURSOR_BYTES);
+    capped(conformance_activity_cursor_rejected, MAX_CURSOR_BYTES);
+    capped(conformance_my_locks_cursor_rejected, MAX_CURSOR_BYTES);
+    capped(conformance_public_locks_branch_rejected, MAX_BRANCH_NAME_BYTES);
+    capped(conformance_public_locks_cursor_rejected, MAX_CURSOR_BYTES);
+    capped(conformance_users_id_rejected, MAX_USER_ID_BYTES);
+    capped(conformance_users_id_count_rejected, MAX_USER_IDS);
+    assert!(conformance_users_id_rejected(0), "an empty user id must be refused");
+    capped(conformance_public_users_id_rejected, MAX_USER_ID_BYTES);
+    capped(conformance_public_users_id_count_rejected, MAX_USER_IDS);
+    assert!(
+        conformance_public_users_id_rejected(0),
+        "an empty public user id must be refused"
+    );
+}
+
+#[test]
+fn the_invoke_input_probe_refuses_one_byte_over_the_cap() {
+    assert!(!conformance_cp_invoke_input_rejected(CP_INVOKE_INPUT_VALUE_BYTES));
+    assert!(conformance_cp_invoke_input_rejected(CP_INVOKE_INPUT_VALUE_BYTES + 1));
+}
+
+#[test]
+fn the_candidate_count_probe_refuses_one_over_the_cap() {
+    assert!(!conformance_merged_heads_candidate_count_rejected(MAX_CANDIDATES));
+    assert!(conformance_merged_heads_candidate_count_rejected(MAX_CANDIDATES + 1));
+}

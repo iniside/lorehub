@@ -1,0 +1,31 @@
+[package]
+name = "edge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+contrib = { workspace = true }
+opsapi = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time", "io-util"] }
+tracing = { workspace = true }
+async-trait = { workspace = true }
+thiserror = { workspace = true }
+futures = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+quinn = { workspace = true }
+# QUIC transport series (quic_metrics.rs), registered by app::run: raw prometheus, not
+# core/metrics, which this crate must not depend on.
+prometheus = { workspace = true }
+socket2 = { workspace = true }
+rustls = { workspace = true }
+rustls-pki-types = { workspace = true }
+rustls-platform-verifier = { workspace = true }
+rcgen = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time", "io-util"] }
+proptest = { workspace = true }
+rustls = { workspace = true, features = ["tls12"] }

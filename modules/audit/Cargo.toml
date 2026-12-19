@@ -1,0 +1,56 @@
+[package]
+name = "audit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[package.metadata.swarog]
+category = "platform"
+
+# The audit impl module (port of Go's modules/audit): an append-only event ledger for
+# GameOps. Owns schema `audit`, touches no other module's tables. It subscribes to the
+# bus GENERICALLY by topic string via `bus::on_tx_raw` (raw JSON, no domain payload-type
+# import — Go's zero-coupling design) and records each event on the HANDED delivery
+# tx (exactly-once). A pure sink: no api crate.
+[dependencies]
+bus = { workspace = true }
+lifecycle = { workspace = true }
+# The scheduler event CONTRACT crate (sanctioned dependency — a contract, not an impl):
+# audit subscribes to `scheduler.fired` by the descriptor's topic const so a rename can
+# never drift the literal. It does NOT import the payload type into its handlers — the
+# raw `on_tx_raw` still parses `name` out of the raw JSON (zero payload coupling).
+schedulerevents = { workspace = true }
+sqlx = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time"] }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+async-trait = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+futures = { workspace = true }
+# The control-plane contract (a core crate): audit contributes its Audit log page provider.
+controlplane = { workspace = true }
+opsapi = { workspace = true }
+
+[dev-dependencies]
+testdb = { workspace = true }
+# The anti-drift test reads the producers' declared topics from disk (every
+# `bus::define` call in the workspace) through the scan topiccheck shares.
+define-sites = { workspace = true }
+# The store tests build real producer payloads, so a field rename fails the build.
+charactersevents = { workspace = true }
+accountsevents = { workspace = true }
+configevents = { workspace = true }
+matchevents = { workspace = true }
+walletevents = { workspace = true }
+friendsevents = { workspace = true }
+groupsevents = { workspace = true }
+lorehubevents = { workspace = true }
+reviewevents = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time"] }
+# The retention-gate `init` test needs a real (in-memory) `bus::Transport` handle —
+# `on_tx_raw` panics on a transport-less bus — via `asyncevents::testing::transport`,
+# the same helper characters/inventory use for their own `init` integration tests.
+# `subscribe_tx` only appends to an in-memory list (no I/O), so a lazy pool suffices.
+asyncevents = { workspace = true }

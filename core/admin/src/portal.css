@@ -1,0 +1,15 @@
+/* Portal rules the design system has no class for; token values come from tokens.css */
+[hidden] { display: none !important; }
+.slot { display: contents; }
+.page > .slot:not(:last-child) > .panel { margin-bottom: 12px; }
+.grid > .slot > * { min-width: 0; }
+.modal-icon.info { background: var(--info-soft); color: var(--info); }
+.banner.ok { background: var(--ok-soft); color: var(--ok); }
+.q-count.ok .n { color: var(--ok); }
+.q-count.warn .n { color: var(--warn); }
+.q-count.err .n { color: var(--err); }
+.q-count.info .n { color: var(--info); }
+[data-theme="dark"] .theme-moon, :root:not([data-theme="dark"]) .theme-sun { display: none; }
+td.num > .row { justify-content: flex-end; }
+button.menu-item { width: 100%; border: 0; background: transparent; text-align: left; }
+.input-icon > .ref-list { position: absolute; top: 100%; left: 0; right: 0; margin-top: 4px; z-index: 60; max-height: 240px; overflow: auto; background: var(--panel); border: 1px solid var(--border-strong); border-radius: 8px; box-shadow: var(--shadow-pop); padding: 4px; font-size: 12.5px; }

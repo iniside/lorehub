@@ -1,0 +1,34 @@
+[package]
+name = "apikeysctl"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# The apikeys operator CLI. `create-role` calls apikeys' own `Service::ensure_role`,
+# `set-policy` its `Service::replace_policy` and
+# `create-key` its `Service::create_key`, so the name and policy checks, the secret
+# generation and the digest at rest stay in the module; no module depends on this tool.
+[[bin]]
+name = "apikeysctl"
+path = "src/main.rs"
+
+[dependencies]
+apikeys = { workspace = true }
+sqlx = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+
+[dev-dependencies]
+# The lorehub, review and notifications user ops, against which a test checks the policy scripts/lore-install.sh gives the portal.
+lorehubapi = { workspace = true }
+reviewapi = { workspace = true }
+notificationsapi = { workspace = true }
+# The tracker user ops and the accounts agent ops, against which a test checks the policy it gives the tracker CLI's role.
+trackerapi = { workspace = true }
+accountsapi = { workspace = true }
+opsapi = { workspace = true }
+shellassign = { workspace = true }
+lifecycle = { workspace = true }
+testdb = { workspace = true }
+sha2 = { workspace = true }
+base64 = { workspace = true }

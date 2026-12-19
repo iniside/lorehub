@@ -1,0 +1,72 @@
+[package]
+name = "server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# The MONOLITH entrypoint: one binary hosting every module. No INTERNAL edge server —
+# every cross-module dependency resolves locally through the registry, so nothing
+# crosses the mTLS QUIC boundary. It DOES front clients over the QUIC client plane
+# (`edge::ClientPlaneServer`), all ops resolving Local. Cargo/the linker links only what
+# this binary imports.
+#
+# MODULE PROFILES. The set of modules this binary hosts is chosen at build time by
+# Cargo features (`--no-default-features --features <profile or modules>`); the
+# default is `profile-full`, every module. The modules on the `# base:` line
+# below are always compiled in (not optional): metrics (archcheck rule 5), admin
+# (the portal), gateway (the front door), accounts + apikeys (the gateway fails
+# boot without them), scheduler (fires every module's prunes and purges) and
+# authz (accounts' soft dependency: without it service tokens are Unavailable).
+# base: metrics, admin, gateway, accounts, apikeys, scheduler, authz
+#
+# The [features] section is read line by line by scripts/lib/modules.sh and by
+# src/feature_tests.rs, so it keeps one format: one feature per line written as
+# `name = ["a", "b"]`, no other comments than a `# desc:` line directly above
+# each `profile-*` feature. A module feature is named after `Module::name()`
+# (`match` enables the `match_module` crate) and lists `dep:<crate>` plus every
+# module its `requires()` names that is not base.
+[[bin]]
+name = "server"
+path = "src/main.rs"
+
+[features]
+default = ["profile-lorehub"]
+# desc: a Lore server: repositories, merge-request review, the project tracker, review notifications and the audit ledger
+profile-lorehub = ["lorehub", "review", "tracker", "audit", "notifications"]
+audit = ["dep:audit"]
+notifications = ["dep:notifications"]
+lorehub = ["dep:lorehub"]
+review = ["dep:review", "lorehub"]
+tracker = ["dep:tracker"]
+
+[dependencies]
+app = { workspace = true }
+edge = { workspace = true }
+lifecycle = { workspace = true }
+metrics = { workspace = true }
+gateway = { workspace = true }
+accounts = { workspace = true }
+admin = { workspace = true }
+audit = { workspace = true, optional = true }
+scheduler = { workspace = true }
+apikeys = { workspace = true }
+notifications = { workspace = true, optional = true }
+authz = { workspace = true }
+lorehub = { workspace = true, optional = true }
+review = { workspace = true, optional = true }
+tracker = { workspace = true, optional = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+rustls = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[dev-dependencies]
+testdb = { workspace = true }
+rcgen = { workspace = true }
+reqwest = { workspace = true }
+serde_json = { workspace = true }
+sqlx = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+trackerapi = { workspace = true }

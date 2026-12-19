@@ -1,0 +1,54 @@
+{% extends "repo.html" %}
+{% block crumb_tail %}<span class="mono">{{ repo.branch }}</span><span class="sep">/</span><span class="cur mono">{{ path }}</span>{% endblock %}
+{% block body %}
+        <div class="row" style="gap: 10px">
+          {% include "branch-picker.html" %}
+          <span class="ref" style="font-size: 13px"><a href="{{ repo.href }}{{ repo.on }}" style="color: var(--accent)">{{ repo.name }}</a>{% for crumb in crumbs %} / <a href="{{ crumb.href }}" style="color: var(--accent)">{{ crumb.name }}</a>{% endfor %} / <b style="color: var(--text)">{{ name }}</b></span>
+          <span class="grow"></span>
+          <a class="btn sm" href="{{ history }}">History</a>
+          <button class="btn sm" type="button" data-copy="{{ path }}">Copy path</button>
+          {%- if download %}
+          <a class="btn sm" href="{{ download }}">Download</a>
+          {%- else %}
+          <button class="btn sm" type="button" disabled title="The portal cannot read this file whole; fetch it with the Lore CLI.">Download</button>
+          {%- endif %}
+        </div>
+      <div class="grid g-21">
+      <div class="stack">
+        <div class="panel">
+          <div class="asset">
+            <div class="asset-prev" role="img" aria-label="No preview of {{ name }}">
+              <span class="kind">{{ kind }}</span>
+              <span class="cap">No preview</span>
+            </div>
+            <div class="asset-info">
+              <div>
+                <div class="mono" style="font-size: 15px; font-weight: 600">{{ name }}</div>
+                <div class="muted small">{{ type_line }}</div>
+              </div>
+              <dl class="props">
+                <dt>Size</dt><dd>{{ size }}</dd>
+                <dt>Content hash</dt><dd class="mono">{{ hash }}</dd>
+                {%- if last %}
+                <dt>Last revision</dt><dd>{% if last.href %}<a class="mono" href="{{ last.href }}">rev:{{ last.number }}</a>{% else %}<span class="mono">rev:{{ last.number }}</span>{% endif %} · {{ last.author }} · {{ last.when }}</dd>
+                {%- endif %}
+              </dl>
+              {%- if lock %}
+              {%- if lock.forms and lock.forms.banner %}
+              <div class="banner {{ lock.forms.banner.class }}" style="margin-top: 12px"><div class="grow">{{ lock.forms.banner.tail }}</div></div>
+              {%- endif %}
+              {%- if lock.state == "free" %}
+              <div class="lockbox"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 0 1 8 0v4"></path></svg><div class="grow"><div><b>Not locked</b></div>{% if lock.forms and lock.forms.lock %}<div class="dim small">Lock it before you edit so nobody else pushes a change.</div>{% elif lock.forms and lock.forms.note %}<div class="dim small">{{ lock.forms.note }}</div>{% endif %}</div>{% if lock.forms and lock.forms.lock %}<form method="post" action="{{ repo.href }}/locks/lock" style="margin: 0"><input type="hidden" name="csrf" value="{{ user.csrf }}"><input type="hidden" name="branch" value="{{ lock.forms.branch }}"><input type="hidden" name="path" value="{{ path }}"><input type="hidden" name="back" value="{{ lock.forms.back }}"><button class="btn sm primary" type="submit">Lock</button></form>{% endif %}</div>
+              {%- elif lock.state == "unknown" %}
+              <div class="lockbox"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 0 1 8 0v4"></path></svg><div class="grow"><div><b>Lock state unavailable</b></div><div class="dim small">The locks could not be read.</div></div></div>
+              {%- else %}
+              <div class="lockbox {{ lock.state }}"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 0 1 8 0v4"></path></svg><div class="grow"><div><b>Locked{% if lock.state == "mine" %} by you{% elif lock.owner %} by {{ lock.owner }}{% endif %}</b></div>{% if lock.since %}<div class="dim small">Since {{ lock.since }}</div>{% endif %}</div>{% if lock.forms and lock.forms.release %}<form method="post" action="{{ repo.href }}/locks/release" style="margin: 0"><input type="hidden" name="csrf" value="{{ user.csrf }}"><input type="hidden" name="branch" value="{{ lock.forms.branch }}"><input type="hidden" name="path" value="{{ path }}"><input type="hidden" name="back" value="{{ lock.forms.back }}"><button class="btn sm" type="submit">Release</button></form>{% endif %}</div>
+              {%- endif %}
+              {%- endif %}
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="stack"></div>
+      </div>
+{% endblock %}

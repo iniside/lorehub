@@ -1,0 +1,357 @@
+# LoreHub on Swarog
+
+Setup notes for a stock loreserver (v0.16.0) using Swarog as its identity provider and as the server behind its
+`user_url`. Source: `modules/lorehub/src/lib.rs` and `grpc.rs` (headers), `modules/gateway/src/proxy.rs`,
+`cmd/gateway-svc/src/addrs.rs`, `modules/lorehub/src/bridge.rs` and `leader.rs` (the event bridge). Open limits: [docs/todo/lorehub.md](../todo/lorehub.md). Token rules:
+[accounts-oidc.md](accounts-oidc.md).
+
+## Decisions
+
+- The Lore server is never patched: a stock loreserver is the resource server, and Swarog is its OIDC provider and
+  the server behind its `user_url`. Access is per repository: an exchanged token carries `urc-{id}` resources
+  that authz decides.
+- Permissions live in authz, never in lorehub: lorehub declares the `lorehub` kind, its actions and preset roles, and keeps
+  no permission table. Review state lives in the `review` schema and repository metadata (description, default
+  branch, last push) in `lorehub.repositories`, since a list page cannot ask loreserver per repository.
+- A user's create or delete writes an intent row in `lorehub.repository_intents` before loreserver is called with
+  the bridge token. The bridge client acts only as that intent's user, so the creator is always the user.
+- Roles carry no ranking. A caller grants, changes or removes a role only when it holds every action of each role
+  involved, and the last user holding `owner` cannot be removed or demoted; service clients do not count.
+- The admin UI grants access per repository (Add User, Add Repository) and shows names, so no operator types an
+  id. The one global switch is "Can create repositories", the global `repo-creator`.
+
+## What Swarog serves
+
+`lorehub` serves `lore.user.v1.UserService` and `lore.user.v1.RepositoryRegistryService` (gRPC; wire types in
+`vendor/lore-wire`, Lore's generated code) on its process router. In the monolith that is the server's own
+router; in the split it is lorehub-svc's HTTP port. Every RPC reads `authorization: Bearer <token>` and has
+accounts' `TokenVerifier` check it for the login audience and, when set, `LORE_AUDIENCE`; a missing, empty or
+refused token is `UNAUTHENTICATED`. `UserFind` by display name answers nobody. `UserGet` and `UserFind` are scoped by the request's `partition`: a 16-byte repository id answers any user to a caller that reads that repository (or to anyone when it is public), else `PERMISSION_DENIED`; an empty or all-zero partition answers only the caller's own user (a service client gets nobody); any other length is `INVALID_ARGUMENT`.
+
+`RepositoryRename` renames a registered repository; loreserver v0.16.0 calls it. The server first lets the repository's
+owner, an admin, or its creator holding `write` through, then asks this registry with the caller's token. Here the
+caller needs `owner` on it, globally or on the repository, checked first, so a caller without it (a creator holding only
+`write`) is `PERMISSION_DENIED` whatever the name, and the stored name stays. A malformed name (over 255 bytes, or one Lore's `is_valid_name` refuses:
+`/`-separated segments, none empty or dot-leading, of ASCII alphanumerics, `-`, `_` and `.`) is `INVALID_ARGUMENT`, an unregistered id `NOT_FOUND`, a
+registration still pending `UNAVAILABLE`. The stored name is Ok and changes nothing. Names are not unique in
+`lorehub.repositories` (Lore owns name uniqueness), so a rename never answers `ALREADY_EXISTS`. The new name and a
+durable `lorehub.repository_changed` `renamed` event carrying it commit in one transaction.
+
+## Reaching it from loreserver
+
+Point `user_url` at the public front, never at lorehub-svc. In the split, gateway-svc forwards the two service
+paths to lorehub-svc when `LOREHUB_HTTP_ADDR` is set on it (blank: both paths are 404; under Weles the address comes
+from the agent). The route is a gRPC passthrough:
+
+- The front accepts HTTP/2 cleartext (h2c) and, under `TLS_MODE=files`, ALPN `h2`; the leg to lorehub-svc is
+  h2c, with no TLS.
+- Request and response frames, trailers included, are streamed through. A request body over 1 MiB (`MAX_BODY_BYTES`) answers `grpc-status: 8` (RESOURCE_EXHAUSTED), trailers-only before the origin answered, else in the trailers that close the stream.
+- The connect bound is 5 s; the response head and each gap between frames get 30 s. A dial failure, either
+  timeout or a broken upstream answers a trailers-only `grpc-status: 14` (UNAVAILABLE), never 502.
+- The whole-request timeout of `core/app` (`HTTP_REQUEST_TIMEOUT_MS`, default 30 s, in both topologies)
+  answers an `application/grpc` request that has produced no response by then with the same
+  `grpc-status: 14`; any other request gets 408.
+
+## Environment (process hosting lorehub)
+
+| Variable | Meaning |
+|---|---|
+| `LORE_LOGIN_AUDIENCE` | **Required**: unset fails `migrate`. The `aud` of the login tokens of the Lore CLI's client (the [Lore portal](lore-portal.md)'s login client uses `swarog` instead: it calls the gateway's lorehub user ops). Refused: blank, surrounding whitespace or control character, an `http(s)` URL, `swarog`. |
+| `LORE_AUDIENCE`, `LORE_RESOURCE_TEMPLATE` | Both or neither. The resource server's token audience (an `http` or `https` URL) and a repository's URL with `{id}`. Declared with authz. |
+| `LOREHUB_CLONE_HOST` | Optional. The host of a repository's clone URL `lore://<host>/<name>` on its admin page; unset, the Clone fact shows "—". Refused at `init`: blank, non-UTF-8, whitespace, a control character, `/`, `@`, `?` or `#`. |
+| `LOREHUB_PUBLIC_CLIENT_ID` | Optional, blank = unset. The anonymous client: a repository is public while that client holds `public-viewer` on it. `init` checks only the format (refused: non-UTF-8, surrounding whitespace, a control character, over the client id cap), since it cannot reach accounts in the split; a client accounts no longer knows shows as "anonymous client missing" on the Visibility panel and lorehub still boots. Unset, the panel says anonymous browsing is not configured and offers no toggle. |
+| `LOREHUB_DEFAULT_GLOBAL_ROLE` | Optional, blank = unset. The global role on kind `lorehub` every user who registers with a non-guest identity, or a guest who gains one, receives (`modules/lorehub/src/default_role.rs`); a user already holding a global role there keeps it, and no existing account is backfilled. `init` checks the format (an authz role name); a role the kind lacks turns the `/readyz` check `lorehub-default-role` red. `scripts/lore-install.sh` asks for it (default `repo-creator`). |
+| `LORE_ROOT_DOMAINS` | Comma list, needs the pair above. Copied into every token for the server, so the Lore client sends it to hosts under them: they must cover the host `user_url` and the server are dialed at. |
+
+The accepted audiences are `LORE_LOGIN_AUDIENCE` plus `LORE_AUDIENCE` when set. The gateway-side variable is
+`LOREHUB_HTTP_ADDR` above.
+
+## loreserver settings
+
+Names are Lore v0.14.0's (see the Step 7 list of the
+[roadmap plan](../plans/2026-11-24-0004-lore-integration-roadmap-plan.md) and the
+[integration summary](../research/2026-11-23-2308-lore-v0-14-integration-summary.md)); they are not read from this
+repository's code. Verified live on one host (2026-12-01, monolith); `<host>` is the public IP or name:
+
+```toml
+[server.quic.certificate]
+cert_file = "<Swarog's tls/cert.pem, copied to the loreserver host>"
+pkey_file = "<Swarog's tls/key.pem, copied>"
+
+[environment.endpoint]
+user_url = "https://<host>"
+
+[server.auth]
+jwt_issuer = ["https://<host>/accounts/oidc"]
+jwt_audience = ["https://<host>/lore", "lore-cli"]
+jwt_typ = ["at+jwt"]
+resource_claim = "resources"
+
+[server.auth.oidc]
+client_id = "<the Lore CLI client's id>"
+scopes = []
+resource_template = "https://<host>/lore/repo/{id}"
+```
+
+- `auth_url` is removed; the issuer is `jwt_issuer` and `[server.auth.oidc]` replaces it.
+- `jwt_audience` needs both audiences: `LORE_AUDIENCE` (the `aud` of tokens exchanged for a repository) and
+  `LORE_LOGIN_AUDIENCE` (the CLI's login token). `jwt_typ = ["at+jwt"]` is advised in
+  [accounts-oidc.md](accounts-oidc.md).
+- loreserver's QUIC certificate is Swarog's, so its SAN must hold `<host>`.
+
+## The Lore CLI client
+
+Create in the portal a public client with grants `device_code`, `refresh_token` and
+`urn:ietf:params:oauth:grant-type:token-exchange`, audience equal to `LORE_LOGIN_AUDIENCE` (`lore-cli`), scope
+`offline_access`, and root domain `<host>` (an IP literal works). Its id is `client_id` above.
+
+## Certificate trust
+
+- loreserver's systemd unit sets `SSL_CERT_FILE` to a CA bundle that includes Swarog's certificate, so it trusts
+  `user_url`.
+- The CLI host trusts the certificate system-wide (anchors directory plus `update-ca-trust`); a Windows client
+  imports it into the user Root store.
+
+## Install and login
+
+`scripts/lore-install.sh` installs Swarog (`profile-lorehub`) and the portal behind Caddy, creates the OIDC clients and
+the portal's and the tracker CLI's API keys (`apikeysctl`; the CLI's key, role `tracker`, is `/etc/swarog/tracker-cli.key`, see [tracker-cli](tracker-cli.md)), and writes `LOREHUB_DEFAULT_GLOBAL_ROLE`: [lore-deploy](lore-deploy.md). `scripts/docker-install.sh` and `scripts/native-install.sh` with `--profile profile-lorehub`
+write only `LORE_LOGIN_AUDIENCE=lore-cli`.
+
+The CLI dials loreserver by a host in `root_domains`: `lore login lore://<host>`, then
+`lore clone lore://<host>/<repo>`. `lore login` does not accept an `https://` URL.
+
+## Authz setup
+
+LoreHub declares these roles with its kind at every start, each only when absent (an edit on the authz page survives
+a restart; a deleted one returns): `viewer` (read, presign), `reviewer` (viewer + review), `developer` (viewer + write + review), `lead` (developer +
+push-protected), `admin` (lead + owner, admin, migrate, obliterate, set-protected), the global `repo-creator` (create-repo
+only), and `public-viewer` (read, presign), which only the Visibility panel gives, to the anonymous client. A repository's creator holds authz's `creator` role. `lorehub-catalog` is green once the kind and the roles
+are both declared.
+
+Grant `repo-creator` globally to repository creators;
+`creator_role = owner` applies to the repositories they create. Readers get a per-repository grant (resource =
+the repository's 32-hex id). A reader can clone; a push is refused by loreserver with
+`Not authorized to access repository`.
+
+## The Lore service client
+
+For loreserver's own calls, create in the portal a confidential client holding `client_credentials` with its
+**Default audience** set to `LORE_AUDIENCE`: Lore's request names no target, so the default stands in. The
+client's Lore config must list no scopes: `/token` refuses any `scope` parameter with `invalid_scope`. The
+client needs the global `repo-creator` role in authz to register repositories. Its token carries the
+server's `root_domains`.
+## The event bridge
+
+lorehub follows loreserver's notification stream and publishes durable `lorehub.branch_pushed`, `lorehub.branch_created`,
+`lorehub.branch_deleted`, `lorehub.lock_changed` and `lorehub.repository_changed` (the last from Swarog's own register,
+rename and unregister); each has an audit sink. `Subscribe` is lossy, so its events are hints: every reconcile reads
+`BranchList` and lock `Query` and emits the differences from `lorehub.branch_heads` and `lorehub.locks`, and a sweep
+reconciles every granted repository each period. Events are state differences, not push history: A→B→C between two
+reads is one push A→C, and A→B→A or a lock plus unlock inside one window emit nothing. A branch rename emits no event.
+`lorehub.branch_pushed` and `lorehub.branch_created` name the pusher (`pushed_by`) when the stream heard a push of that
+branch at the new head before the reconcile; a branch first seen without one (by the sweep, while the stream was down,
+or after a rebuilt `lorehub` schema) names none. `lorehub.branch_created` carries `seeded`: true when the reconcile is the
+repository's first committed one, recorded in `lorehub.reconciled_repositories` in that reconcile's transaction (so
+after a re-registration or a rebuilt `lorehub` schema too), and the branch may be old; a first reconcile that listed no
+branch still counts, and a branch created after every branch was deleted is unseeded. A branch created unseeded with no pusher is recorded in `lorehub.first_pushes` until the reconcile
+that first lists it at another head, which deletes the record and emits that `lorehub.branch_pushed` with
+`first_push` true; a deleted branch's record goes with its `lorehub.branch_heads` row. loreserver sends a push's event
+before `BranchList` shows it, so the stream holds a push until the listing of a committed reconcile (the stream's or
+the sweep's) shows its branch at that revision or the push is 5 minutes old; each reconcile reads a copy of the held
+pushes and none takes them, so whichever commits the pushed head first names the pusher; a push matches by exact revision only, so holding it never names the pusher of another head.
+After each of the first 4 stream reconciles that leave a push unmatched the stream reconciles again, waiting 1 s,
+then 2 s, 4 s and 8 s (a reconcile a new event asks for sooner takes the waiting one's place); later stream reconciles
+and the sweep still match the push, and the sweep is offered only held pushes younger than 5 minutes
+(`modules/lorehub/src/streams.rs`).
+A reconcile reads loreserver with no pool connection held and commits only while the repository row's generation is
+the one it read before (else it reads again, at most 3 times, then fails for the backoff); at most 4 reconciles run
+at once per process (`modules/lorehub/src/reconcile.rs`).
+
+`lorehub.branch_pushed` and `lorehub.branch_created` also carry `revisions` (`PushedRevision { signature, message }`, newest
+first): the first-parent line from the new head down to the old head (a created branch: to its fork point, or the whole
+line when Lore names none), at most 50, each a `PushedRevision` of `signature`, `message`, `committed_at` (microseconds), `committed_by`, `created_by`
+and `metadata_read`, read from the revision's metadata blob (`modules/lorehub/src/metadata.rs`; `api/lorehub/events/src/lib.rs`).
+`committed_by` and `created_by` are declared by the Lore client, never verified, and not necessarily a user id; `pushed_by`
+of the event is the only verified actor. `metadata_read` is false for a blob that could not be read, whose fields are then
+empty. A message over `MAX_MESSAGE_BYTES` (1024) keeps its last paragraph (its trailers) when that is at most half the limit,
+with the start of the body before it cut on a char boundary, else only its start; tracker parses the trailers
+(`docs/reference/tracker-cli.md` Automatic links). A branch created `seeded` carries none.
+`revisions_truncated` is true when the list may be short: more than 50, the reconcile's shared budget spent (200
+revisions, 16 calls and one `READ_DEADLINE` for the whole reconcile, not per branch), a failed read, a line that never
+met its end (a rewind or force-push) or a message not read (left empty). A walk failure never fails the event.
+`on_default_branch` is true when loreserver named that branch the default at the read (false when it names none or the
+read failed). All three fields are additive (`#[serde(default)]`).
+
+Setup, on the process hosting lorehub (monolith or lorehub-svc):
+
+1. Create in the portal a confidential client holding `client_credentials` and give it a global lorehub role holding
+   `read`; its token for `LORE_AUDIENCE` then carries `urc-*`, which covers every repository. loreserver's gRPC
+   listener must be reachable from lorehub; a TLS certificate on it is optional (see `LORE_GRPC_URL`).
+2. Set the variables below. With none of the first three set there is no bridge and no `lorehub-bridge` check.
+
+| Variable | Meaning |
+|---|---|
+| `LORE_GRPC_URL` | loreserver's gRPC listener, `http://host:port` or `https://host:port` (no path, query or credentials). `http` logs a warning: the service token crosses the network in clear. |
+| `LOREHUB_BRIDGE_CLIENT_ID`, `LOREHUB_BRIDGE_CLIENT_SECRET` | The client above. These two and `LORE_GRPC_URL` are set together or not at all, and need `LORE_AUDIENCE`; otherwise startup fails. |
+| `LORE_GRPC_CA_FILE` | Optional, `https` only: PEM file whose certificates are the only ones trusted, with no system fallback. Unset, an `https` URL is verified against the OS trust store. Set without the bridge or with `http`, startup fails. |
+| `LOREHUB_BRIDGE_SWEEP_SECS` | Whole seconds, 1 to 86400, default 60. |
+| `LORE_HTTP_URL` | Optional, needs no bridge: loreserver's HTTP listener (`[server.http] port`), same URL form as `LORE_GRPC_URL`; the health check calls `GET /health_check` there with a 5 s timeout. An `https` URL is verified like `LORE_GRPC_URL`. A malformed value fails startup. |
+
+The token comes from `accounts.service_tokens` (wire-only, no HTTP), so lorehub needs no issuer URL. It is cached and
+renewed when under 2 minutes remain. A wrong or revoked secret, or a client without access to the audience, is a
+setup error: the bridge logs it, stays red and asks the mint again only on the next sweep.
+
+The portal's writes (force unlock, branch protection, New repository) are made with the bridge client's service
+token, so that client's global lorehub role must hold `admin` and `create-repo` besides `read`: `admin` lets loreserver
+release another owner's lock and protect a branch, `create-repo` lets lorehub register a new repository. A
+repository made by New repository is registered under the service client, so the creator grant goes to that client,
+not to the operator. Operators grant per-repository access on the repository's Access tab (Add User… / Change
+role… / Remove, with the preset roles viewer, developer, lead and admin, authz's
+creator and any other role on the kind; `repo-creator` acts only globally and `public-viewer` belongs to the
+anonymous client, so neither is offered on a repository); the authz page remains for clients and global roles. Add User refuses a user who already
+holds a role on the repository (the role asked for included), and Change role and Remove act only while the holder's
+role is the one the tab showed (a holder already removed, or already at the new role, included); otherwise nothing is
+written and the operator reloads the tab. The checked writes are not retried: a lost answer shows as authz unavailable,
+and a reload shows whether it landed. A user's page has a Repositories tab listing the
+user's grants on kind `lorehub` by repository name; a grant on the `urc-*` wildcard, or on an id
+no granted repository row names, shows as "unknown repository" with its short id. Its Add Repository… picks a
+repository from lorehub's own table and a role, and refuses a repository on which the user already holds a role; its
+Change role… and Remove act as the Access tab's. Above the table, "Can create repositories" shows the user's global
+role on `lorehub`: yes for `repo-creator`, no for none, and another global role (set on the authz page) by its name.
+Its Can create repositories… switch grants or revokes the global `repo-creator` through authz's checked global
+grant and revoke, against the state the form showed: a user holding another global role is refused and the
+role is never replaced, a role changed since the form was drawn makes the operator reload, and leaving the
+switch as shown writes nothing. Both tabs write through authz alone, so they work with no loreserver configured.
+
+The Access tab's Visibility panel, above the holders, shows whether the repository is public: Make public
+(`repo.visibility.public`) grants the anonymous client (`LOREHUB_PUBLIC_CLIENT_ID`) `public-viewer` there while it
+holds no role, Make private (`repo.visibility.private`) revokes `public-viewer` while it holds it, both through the
+same checked grant and revoke, so the `admin.action` record names the direction; a state changed since the tab was
+drawn makes the operator reload. `public-viewer` is its own role, so editing `viewer` never widens anonymous
+access: while `public-viewer` is missing or holds any action beyond read and presign, the panel withholds Make
+public and names why (the extra actions), and a Make public written anyway is refused; Make private still works. Another role of the anonymous client there (set on the authz page) is shown by name, never
+replaced, and offers neither action. The anonymous client is never listed or counted as a holder. The Repositories
+table has a Visibility column (Public, Private, or Public with another role's name) read from every page of the
+anonymous client's grants. Deleting the anonymous client in accounts makes every public repository private: its
+`client.deleted` purges its grants on the next `user-purge` fire. No `lorehub.*` event records a visibility change; the operator's `admin.action` is
+the record.
+
+The other user ops (`lorehubapi::User`, `api/lorehub/api/src/lib.rs`) take a user token: `lorehub.list`, `lorehub.create`
+and `lorehub.delete` (the last two each write a `lorehub.repository_intents` row first), the member ops, `lorehub.protect` (needs
+`set-protected`) and `lorehub.setVisibility` (needs `owner`), `lorehub.locks`, `lorehub.myLocks` and `lorehub.users` (`POST /lorehub/repositories/{id}/users`, a reader of the repository gets the users behind at most 256 ids from one accounts lookup, an id naming no user left out); the [Lore portal](lore-portal.md) calls them, and the installer's portal key policy adds the twenty-five review user ops (`review.openCounts` among them; the review screens: [Lore portal](lore-portal.md)) and `notifications.list`, `markRead`, `markAllRead` ([lore-deploy](lore-deploy.md)).
+
+The user op `lorehub.publicList` (`POST /lorehub/public/repositories/list`, `auth = "none"`: no user token, but the
+gateway still requires an API key whose policy names it) lists the public repositories for a visitor who is not
+signed in: the granted rows on which the anonymous client holds `read`, paged and filled as `lorehub.list` (description,
+default branch, last push with the pusher's handle, lock count), each with no actions and no pusher id
+(`last_push_by` is `None`, the handle stays). Without
+`LOREHUB_PUBLIC_CLIENT_ID` it answers an empty page.
+`lorehub.publicLocks` (`POST /lorehub/public/repositories/{id}/locks/list`, `auth = "none"` too) answers `lorehub.locks`' page
+for a repository the anonymous client reads, each lock with the owner's handle and no owner id (`owner_id` is empty:
+a signed-out reader gets the handle, never the user id); any other repository, and every one without
+`LOREHUB_PUBLIC_CLIENT_ID`, is NotFound (without a configured loreserver every repository is Unavailable first).
+`lorehub.publicUsers` (`POST /lorehub/public/repositories/{id}/users`, `auth = "none"`) answers `lorehub.users`' question for a repository the anonymous client reads, by the same check: one handle per id sent, in the order sent (`""` for an id naming no user), from one accounts lookup, no user id in the answer; any other repository, and every one without `LOREHUB_PUBLIC_CLIENT_ID`, is NotFound. It shares `lorehub.users`' body, so the id checks (at most 256 ids, none empty or over-long) are the same, and the default client policy names it.
+`lorehubapi::Revisions::public_read` (wire-only) tells `review` whether the anonymous client reads a repository, by the same checks as `publicLocks`: review's `publicList`, `publicGet` and `publicTimeline` (`auth = "none"`) use it, so a signed-out visitor of a public repository reads its Locks, its merge requests (conversation, revisions, files) and the repository's merge request list in the portal, with handles and no user ids; a signed-in user with no grant on it reads the same public view. Every write, `/merge-requests` and `/locks` stay signed-in.
+
+The admin provider shares this token cache: a refusal either one meets holds for both until the sweep period has
+passed (`modules/lorehub/src/token.rs`).
+
+Operations:
+
+- One replica leads: it holds the session advisory lock `pg_try_advisory_lock(0x6c6f7265, 1)` on a connection of its
+  own, probed every 5 s, followers try every 5 s. That connection sets `idle_session_timeout` (30 s), which
+  needs **PostgreSQL 14+**.
+- `/readyz` check `lorehub-bridge` (only with the bridge) is red when the bridge loop died, or when this process leads
+  and its last complete sweep, or its taking the lead, is more than 3 sweep periods old. A follower is green.
+- A repository registered before the bridge existed emits its whole current state once, on its first reconcile.
+- Schema change: `lorehub.branch_heads`, `lorehub.locks` (with `locked_at`, Lore's lock time), `lorehub.events` and
+  `lorehub.billing_snapshots` are created by `migrate`; a local database is dropped and booted fresh, the live host needs a forward migration
+  with the owner's go. `migrate` refuses a `lorehub.locks` without `locked_at` (remedy string: `DROP SCHEMA lorehub CASCADE`, local databases only).
+- Every emitted `lorehub.*` event is also a `lorehub.events` row (repository, topic, branch, actor, the payload as
+  `summary`) written in the same transaction; the table has no foreign key, so an unregister keeps its event.
+
+## Merge detection
+
+`review` marks a merge request merged when a push to its target branch reaches the request's source head. It
+needs the event bridge: without the bridge there are no `lorehub.branch_pushed` events, so nothing is detected.
+
+A push to a target queues a check (repository, target, previous head, new head) in the delivery transaction; a
+worker in the process hosting `review` drains the queue and calls `lorehubapi::Revisions::merged_heads`, which lorehub
+serves on its internal edge. Lore has no ancestry call, so `modules/lorehub/src/ancestry.rs` walks `RevisionList`
+breadth-first over both parents from the new head, stopping at the previous head, and reaches a candidate when the
+walk reaches its signature. Every revision state used is decoded and checked against its blake3 signature; a state
+that does not check out fails the call as Internal instead of reading as "not merged". A call takes at most 100
+candidate source heads.
+
+Limits:
+
+- A walk is bounded by `MAX_WALK` (500 revisions), `MAX_CALLS` (32 `RevisionList` calls) and `WALK_DEADLINE` (30 s).
+  Spending the first two answers `truncated`: what was reached is marked, the rest stays open and review logs a
+  warning. Spending the deadline answers Unavailable and the check is retried.
+- Only parent links count. A squash merge or a cherry-pick creates no link to the source head and is not detected;
+  the request stays open until someone closes it.
+- A check that fails (Unavailable, Internal, a timeout) is retried with a backoff from 5 s up to 5 min and dropped
+  with a warning after 7 days, losing that detection. Lore refusing a check as Invalid drops it at once.
+- A deleted source branch changes nothing: review does not subscribe to `lorehub.branch_deleted`, so an open request
+  stays open.
+- `StateData` has no version Swarog controls (`STATE_FORMATS` accepts formats 1 and 2); a layout change fails
+  closed as above.
+
+## Review state
+
+`review.get` (`tracker mr show`) gives each reviewer their `state`, `reviewed_head` (the source head of their latest
+verdict, empty with none; a later push leaves it), `reviewed_at`, `rounds` (their verdicts; kept when the reviewer list is
+set again, lost when the reviewer is removed) and `current` (`reviewed_head` is the current source head). `approvals`
+counts approved reviewers who are `current`; only reviewers who hold `write` or `review` on the repository now count, here and in the blockers below (`get` and `publicGet`). The repository rules (`review.rules`, `review.setRules`) are
+`review_required`, `round_limit` (default 2, at most 20), `approvals_required` (default 1), `override_allowed` and the
+`revision` writes compare against. `merge_allowed` is true when `merge_blockers` is empty: the request is not open or is
+a draft; and, only with `review_required` on, a reviewer requested changes at the current head or there are fewer
+current approvals than required (with it off only not-open and draft block). Those two stop blocking once any counted reviewer's
+`rounds` reaches `round_limit`; an author's override at the current head lifts them too. The gate is advisory: the merge is a Lore push that review only observes.
+
+`review.review` and `review.comment` take an optional `model` (at most `reviewapi::MAX_MODEL_BYTES` = 64 bytes) and `agent_type` (at most `MAX_AGENT_TYPE_BYTES` = 256); a control character or an over-long value is Invalid. They are declared by the caller, not verified. They are stored create-only in `review.verdict_provenance` (one row per reviewed timeline row) and `review.comment_provenance` (one row per comment), both cascading, written in the op's transaction. `ReviewComment`, `TimelineEvent` (reviewed rows only) and `Reviewer` (the latest reviewed row, while the state is a verdict) return them, the public twins too; the portal shows them as `agent_type · model` chips on comment author lines, the Reviewers panel and reviewed timeline rows.
+
+## Activity and pins
+
+`lorehub.activity` (`POST /lorehub/activity`, `lorehubapi::User::activity`) pages the `lorehub.events` rows of
+`lorehub.branch_pushed`, `lorehub.branch_created` and `lorehub.branch_deleted` as `pushed`, `branch_created` and
+`branch_deleted` events, newest first. Only repositories the caller holds `read` on now, and that are registered and
+granted, show: the readable set is the one `myLocks` uses, and an event of an unregistered repository never shows. A
+`branch_created` event with `seeded` true (a first reconcile listing branches that already existed) is left out of the
+query itself, so the limit and the cursor never count it. The page is a fixed view (branch, repository name, time, the
+newest revision's first message line, revision count), never the event's raw summary. The cursor is empty for the
+first page, else the `next` of the previous one (`<microseconds>.<event id>`, at most `MAX_CURSOR_BYTES`; a malformed
+one is Invalid); `next` is empty on the last page. `limit` 0 is Invalid and one over `MAX_ACTIVITY_LIMIT` (50) is
+clamped. The window is what the 90-day `lorehub.events` prune leaves.
+
+The actor is the verified pusher (`lorehub.events.actor`), never a revision's `committed_by` or `created_by`. It is
+resolved at read time, once per page, with `accountsapi::Agents::parents_of` and `Directory::users_by_id`: `agent`
+(`agent_of_handle` names the owner), `person` or `unknown`. `unknown` covers no actor, a `client:<id>` actor, a user
+accounts no longer knows (an agent whose owner was deleted is deleted with it), and a failed lookup; a person needs both
+lookups answered, and a failed lookup never fails the page.
+
+`pin`, `unpin` and `pinned` (`POST /lorehub/repositories/{id}/pin`, `.../unpin`, `/lorehub/pins/list`) keep
+`lorehub.pinned_repositories`, one row per user and repository that cascades with the repository row. `pin` needs `read`
+(else NotFound) and is Ok when already pinned; a user holds at most `MAX_PINS` (20), counted under a per-user advisory
+transaction lock, and a pin on a repository the caller can no longer read is dropped when the limit is reached instead of counting.
+`pinned` answers the pins the caller still reads, newest pin first, with the `list` fields and empty `actions`. On
+`user.deleted` (`lorehub.user-deleted.v1`) the delivery transaction deletes the user's pins and writes a permanent
+`lorehub.purged_users` row, after which `pin` for that id is NotFound.
+
+## Rate limit
+
+gateway-svc's per-IP limiter is always on (20 rps, burst 40 unless `RATE_LIMIT_RPS` and `RATE_LIMIT_BURST`
+override) and keys by the client address resolved over `TRUSTED_PROXY_CIDRS`. loreserver makes its calls from one
+address, so all of them share one bucket. The monolith's limiter is on by default with the same values.
+
+## Proof
+
+The bridge: split proof `[LB1]`-`[LB3]` (monolith twins `[LB1m]`-`[LB3m]`) against a fake loreserver on h2c
+(`tools/splitproof/src/lorehub_bridge_checks.rs`); known gaps in [docs/todo/lorehub.md](../todo/lorehub.md).
+
+Split proof `[LU1]`-`[LU8]` (monolith twins `[LU1m]`-`[LU8m]`) call both services with the vendored client over
+h2c through the front, with login, exchanged and service tokens (`tools/splitproof/src/lorehub_user_checks.rs`).
+
+The user ops: split proof `[LP*]` with monolith twins, through gateway-svc in the split
+(`tools/splitproof/src/lorehub_http_checks.rs`).

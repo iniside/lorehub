@@ -1,0 +1,213 @@
+{% extends "shell.html" %}
+{% block head %}
+{%- import "merge-request-actions.html" as actions %}
+  {{ actions.styles() }}
+  <style>
+    .mr-id { font-family: var(--font-mono); color: var(--text-3); font-size: 12px; }
+    .ref { font-family: var(--font-mono); font-size: 12px; color: var(--text-2); }
+    .small { font-size: 12px; }
+    .avs { display: inline-flex; }
+    .avs .avatar { border: 2px solid var(--panel); margin-left: -6px; }
+    .avs .avatar:first-child { margin-left: 0; }
+    .lbl-chip { display: inline-flex; align-items: center; height: 18px; padding: 0 7px; border-radius: 9px; font-size: 11px; font-weight: 500; border: 1px solid var(--border); color: var(--text-2); background: var(--panel-2); }
+    .mr-head h1 { font-size: 18px; letter-spacing: -.01em; }
+    .side-sec { padding: 12px 14px; border-bottom: 1px solid var(--border); }
+    .side-sec:last-child { border-bottom: 0; }
+    .side-sec .k { font-size: 11.5px; color: var(--text-3); font-weight: 500; margin-bottom: 6px; display: flex; }
+    .side-sec .k .btn { margin-left: auto; }
+    .prov { display: inline-flex; align-items: center; height: 16px; padding: 0 6px; margin-left: 4px; border-radius: 8px; font-family: var(--font-mono); font-size: 10.5px; font-weight: 400; color: var(--text-3); background: var(--muted-soft); border: 1px solid var(--border); white-space: nowrap; }
+    .rv-row { display: flex; align-items: center; gap: 8px; padding: 3px 0; font-size: 12.5px; }
+    .rv-row .grow { min-width: 0; }
+    .ev { display: flex; gap: 10px; align-items: center; font-size: 12.5px; color: var(--text-2); padding: 2px 0 2px 6px; }
+    .ev .ico { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; background: var(--muted-soft); color: var(--text-3); flex: none; }
+    .ev .ico svg.i { width: 12px; height: 12px; }
+    .ev .ico.ok { background: var(--ok-soft); color: var(--ok); }
+    .ev .ico.err { background: var(--err-soft); color: var(--err); }
+    .ev .ico.warn { background: var(--warn-soft); color: var(--warn); }
+    .md { font-size: 13px; line-height: 1.55; }
+    .md h3 { font-size: 13px; margin: 10px 0 4px; }
+    .md ul { margin: 4px 0; padding-left: 18px; }
+    .md code { font-family: var(--font-mono); font-size: 12px; background: var(--muted-soft); padding: 0 4px; border-radius: 3px; }
+    .thread form { margin: 0; }
+  </style>
+{% endblock %}
+{% block crumbs %}<a href="/merge-requests">Merge requests</a><span class="sep">/</span><a class="mono" href="{{ repo_href }}">{{ repo_name }}</a><span class="sep">/</span><span class="cur mono">!{{ head.number }}</span>{% endblock %}
+{% block content %}
+{%- import "merge-request-actions.html" as actions %}
+      <div class="page-head mr-head">
+        <div class="grow">
+          <h1>{{ head.title }} <span class="mr-id" style="font-size: 16px">!{{ head.number }}</span></h1>
+          <div class="row" style="margin-top: 6px; gap: 10px; font-size: 12.5px; color: var(--text-2)">
+            <span class="badge {{ head.badge }}">{{ head.state }}</span>
+            <span class="user-cell"><span class="avatar" style="width: 20px; height: 20px; font-size: 9px">{{ head.initials }}</span>{{ head.author }}</span> wants to merge {% if revisions_text %}{{ revisions_text }} from {% endif %}<span class="ref">{{ head.source }}</span> into <span class="ref">{{ head.target }}</span>
+            <span class="dim">· opened {{ head.opened }}</span>
+          </div>
+        </div>
+        {%- if may.ready %}
+        <form method="post" action="{{ href }}/ready"><input type="hidden" name="csrf" value="{{ user.csrf }}"><input type="hidden" name="cursor" value="{{ cursor }}"><button class="btn" type="submit">Mark ready</button></form>
+        {%- endif %}
+        {%- if may.edit %}
+        {{ actions.edit_pop(href, user.csrf, cursor, edit_title, edit_description, open == "edit") }}
+        {%- endif %}
+        {%- if may.review %}
+        {{ actions.review_pop(href, user.csrf, cursor, review_body, review_verdict, cancel, open == "review", false, source_head) }}
+        {%- endif %}
+      </div>
+      {% include "merge-request-tabs.html" %}
+      {%- if banner %}
+      <div class="banner {{ banner.class }}" style="margin-bottom: 12px"><div class="grow">{{ banner.lead }}{% if banner.name %}<span class="mono">{{ banner.name }}</span>{% endif %}{{ banner.tail }}</div></div>
+      {%- endif %}
+      <div class="grid g-21">
+        <div class="stack">
+          <div class="thread" style="max-width: none">
+            <div class="cmt"><span class="avatar" style="width: 24px; height: 24px; font-size: 11px">{{ head.initials }}</span><div><div class="h"><b>{{ head.author }}</b> · opened {{ head.opened }}</div>
+              <div class="md">{{ head.description | safe }}</div></div></div>
+          </div>
+          {%- for ev in timeline %}
+          <div class="ev"><span class="ico{{ ev.tone }}"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">{% if ev.icon == "ok" %}<path d="M5 12l5 5 9-10"></path>{% elif ev.icon == "err" %}<path d="M6 6l12 12M18 6L6 18"></path>{% elif ev.icon == "warn" %}<path d="M12 8v5M12 17h.01"></path><path d="M10.3 3.9L2 18a2 2 0 0 0 1.7 3h16.6a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"></path>{% elif ev.icon == "merged" %}<circle cx="6" cy="6" r="2"></circle><circle cx="6" cy="18" r="2"></circle><circle cx="18" cy="12" r="2"></circle><path d="M6 8v8M8 6c6 0 8 2 8 4"></path>{% elif ev.icon == "commit" %}<circle cx="6" cy="6" r="2"></circle><circle cx="6" cy="18" r="2"></circle><circle cx="18" cy="12" r="2"></circle><path d="M6 8v8"></path><path d="M6 8c0 4 4 4 10 4"></path>{% elif ev.icon == "user" %}<circle cx="12" cy="8" r="4"></circle><path d="M4 21a8 8 0 0 1 16 0"></path>{% elif ev.icon == "edit" %}<path d="M12 20h9"></path><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"></path>{% else %}<circle cx="6" cy="6" r="2"></circle><circle cx="6" cy="18" r="2"></circle><circle cx="18" cy="18" r="2"></circle><path d="M6 8v8"></path><path d="M18 16V9a3 3 0 0 0-3-3h-4"></path>{% endif %}</svg></span><span>{% if ev.actor %}<b>{{ ev.actor }}</b>{% if ev.by %} <span class="prov">{{ ev.by }}</span>{% endif %} {% endif %}{{ ev.lead }}{% for h in ev.handles %}{% if not loop.first %},{% endif %} <b>{{ h }}</b>{% endfor %}{% if ev.removed %} and removed{% for h in ev.removed %}{% if not loop.first %},{% endif %} <b>{{ h }}</b>{% endfor %}{% endif %}{% if ev.file %} on <span class="mono">{{ ev.file }}</span>{% endif %}{% if ev.rev_short %}{% if ev.lead %} {% endif %}{% if ev.rev_href %}<a class="mono" href="{{ ev.rev_href }}">rev:{{ ev.rev_short }}</a>{% else %}<span class="mono">rev:{{ ev.rev_short }}</span>{% endif %}{% endif %}{% if ev.extra %}{{ ev.extra }}{% endif %} <span class="dim">· {{ ev.when }}</span></span></div>
+          {%- endfor %}
+          {%- if first %}
+          <div class="row"><a class="btn sm" href="{{ first }}">First comments</a></div>
+          {%- endif %}
+          {%- for thread in threads %}
+          <div class="thread{% if thread.resolved %} resolved{% endif %}" style="max-width: none">
+            {%- if thread.resolved %}<div class="thread-foot dim small" style="border-bottom: 1px solid var(--border)">Resolved{% if thread.resolved_by_handle %} by {{ thread.resolved_by_handle }}{% endif %}{% if thread.root and thread.root.file %} · <span class="mono">{{ thread.root.file }}</span>{% endif %}</div>{% endif %}
+            {%- if thread.root %}
+            <div class="cmt"><span class="avatar" style="width: 24px; height: 24px; font-size: 11px">{{ thread.root.initials }}</span><div><div class="h"><b>{{ thread.root.author }}</b>{% if thread.root.by %} <span class="prov">{{ thread.root.by }}</span>{% endif %} · {{ thread.root.when }}{% if thread.root.file %} · on <span class="mono">{{ thread.root.file }}</span>{% if thread.root.line %} line {{ thread.root.line }}{% endif %}{% endif %}</div><div class="md">{{ thread.root.body | safe }}</div></div></div>
+            {%- endif %}
+            {%- for reply in thread.replies %}
+            <div class="cmt"><span class="avatar" style="width: 24px; height: 24px; font-size: 11px">{{ reply.initials }}</span><div><div class="h"><b>{{ reply.author }}</b>{% if reply.by %} <span class="prov">{{ reply.by }}</span>{% endif %} · {{ reply.when }}</div><div class="md">{{ reply.body | safe }}</div></div></div>
+            {%- endfor %}
+            {%- if thread.answerable %}
+            <form class="thread-foot" method="post" action="{{ href }}/comment">
+              <input type="hidden" name="csrf" value="{{ user.csrf }}"><input type="hidden" name="cursor" value="{{ cursor }}"><input type="hidden" name="thread_root" value="{{ thread.root_id }}"><input type="hidden" name="comment_id" value="{{ thread.root_id }}">
+              <input class="input grow" name="body" placeholder="Reply" aria-label="Reply" value="{{ thread.reply }}"><button class="btn sm" type="submit">Reply</button><button class="btn sm" type="submit" formaction="{{ href }}/resolve">Resolve thread</button>
+            </form>
+            {%- endif %}
+          </div>
+          {%- endfor %}
+          {%- if later %}
+          <div class="row"><a class="btn sm" href="{{ later }}">Later comments</a></div>
+          {%- endif %}
+          {%- if may.comment %}
+          <form class="thread" style="max-width: none" method="post" action="{{ href }}/comment">
+            <input type="hidden" name="csrf" value="{{ user.csrf }}"><input type="hidden" name="cursor" value="{{ cursor }}">
+            <div style="padding: 10px 12px" class="stack">
+              <textarea class="textarea" name="body" style="min-height: 70px; font-family: var(--font-sans)" placeholder="Leave a comment" aria-label="Leave a comment">{{ comment }}</textarea>
+              <div class="row"><span class="dim small">Markdown supported</span><span class="grow"></span>{% if may.close %}<button class="btn" type="submit" formaction="{{ href }}/close">Close merge request</button>{% endif %}<button class="btn primary" type="submit">Comment</button></div>
+            </div>
+          </form>
+          {%- elif not user %}
+          <div class="thread" style="max-width: none"><div style="padding: 10px 12px"><a href="/login">Sign in to comment or review</a></div></div>
+          {%- endif %}
+          <div class="mbox" aria-label="Merge status">
+            <div class="mbox-head"><span class="mbox-ico {{ merge.icon }}">{% if merge.icon == "ok" %}<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5 9-10"></path></svg>{% elif merge.icon == "err" %}<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6L6 18"></path></svg>{% elif merge.icon == "merged" %}<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2"></circle><circle cx="6" cy="18" r="2"></circle><circle cx="18" cy="12" r="2"></circle><path d="M6 8v8M8 6c6 0 8 2 8 4"></path></svg>{% elif merge.kind == "locked" %}<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 0 1 8 0v4"></path></svg>{% else %}<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8v5M12 17h.01"></path><path d="M10.3 3.9L2 18a2 2 0 0 0 1.7 3h16.6a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"></path></svg>{% endif %}</span><div class="grow">
+              {%- if merge.kind == "merged" %}
+              <div class="mbox-title">Merged{% if merge.by %} by {{ merge.by }}{% endif %}{% if merge.revision %} in <a class="mono" href="{{ merge.revision }}">rev:{{ merge.revision_short }}</a>{% endif %}</div><div class="mbox-detail">Detected from the push to <span class="ref">{{ merge.target }}</span> {{ merge.when }}.</div>
+              {%- elif merge.kind == "closed" %}
+              <div class="mbox-title">Closed without merging</div><div class="mbox-detail">Closed{% if merge.by %} by {{ merge.by }}{% endif %} {{ merge.when }}.{% if merge.source_exists %} The source branch <span class="ref">{{ merge.source }}</span> still exists.{% endif %}</div>
+              {%- elif merge.kind == "draft" %}
+              <div class="mbox-title">Draft</div><div class="mbox-detail">The author marks it ready when it is done.</div>
+              {%- elif merge.kind == "conflicts" %}
+              <div class="mbox-title">Conflicts with <span class="ref">{{ merge.target }}</span></div><div class="mbox-detail">{{ merge.both_sides }} Bring <span class="ref">{{ merge.target }}</span> into the source branch with the Lore client, resolve them and push again.</div>
+              {%- elif merge.kind == "changes" %}
+              <div class="mbox-title">Changes requested</div><div class="mbox-detail">{% if merge.changes_quoted %}{% for cr in merge.change_requests %}{% if not loop.first %} {% endif %}{{ cr.handle }} requested changes{% if cr.comment %}: “{{ cr.comment }}”{% else %}.{% endif %}{% endfor %}{% elif merge.changes %}{{ merge.changes | join(", ") }} requested changes.{% else %}A reviewer requested changes.{% endif %}</div>
+              {%- elif merge.kind == "blocked" %}
+              <div class="mbox-title">Not ready to merge</div><div class="mbox-detail">{% if merge.stale and not merge.approved %}Not approved at this revision: {{ merge.stale | join(", ") }} approved an older revision.{% else %}{{ merge.blockers | join(" ") }}{% endif %}</div>
+              {%- elif merge.kind == "unknown" %}
+              <div class="mbox-title">Mergeability unknown</div><div class="mbox-detail">The portal cannot tell whether <span class="ref">{{ merge.source }}</span> merges into <span class="ref">{{ merge.target }}</span> without conflicts.</div>
+              {%- elif merge.kind == "locked" %}
+              <div class="mbox-title">Files are locked by others</div><div class="mbox-detail">{% if merge.locked_detail %}{{ merge.locked_detail }}{% else %}Others hold locks on <span class="ref">{{ merge.source }}</span>; the merge push may wait on them.{% endif %}</div>
+              {%- else %}
+              <div class="mbox-title">Ready to merge</div><div class="mbox-detail">{% if merge.overridden %}{{ merge.overridden }}{% else %}Merge it with the Lore client.{% endif %}</div>
+              {%- endif %}
+            </div></div>
+            {%- if merge.mergeable and not (merge.overridden and merge.kind == "ready") %}
+            <div class="mbox-checks">
+              {%- include "mergeability.html" %}
+              <div class="mbox-check {{ merge.approvals.class }}">{% if merge.approvals.class == "ok" %}<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5 9-10"></path></svg>{% elif merge.approvals.class == "err" %}<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6L6 18"></path></svg>{% elif merge.approvals.class == "warn" %}<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8v5M12 17h.01"></path><path d="M10.3 3.9L2 18a2 2 0 0 0 1.7 3h16.6a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"></path></svg>{% else %}<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle></svg>{% endif %}<span class="grow">{{ merge.approvals.text }}</span>{% for handle in merge.approved %} <span class="rs approved"><span class="dot"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5 9-10"></path></svg></span>{{ handle }}</span>{% endfor %}{% for handle in merge.stale %} <span class="rs pending"><span class="dot"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle></svg></span>{{ handle }} approved an older revision</span>{% endfor %}{% for handle in merge.pending %} <span class="rs pending"><span class="dot"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle></svg></span>{{ handle }}</span>{% endfor %}</div>
+              {%- if merge.overridden %}
+              <div class="mbox-check warn"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8v5M12 17h.01"></path><path d="M10.3 3.9L2 18a2 2 0 0 0 1.7 3h16.6a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"></path></svg><span class="grow">{{ merge.overridden }}</span></div>
+              {%- elif merge.changes %}
+              <div class="mbox-check err"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6L6 18"></path></svg><span class="grow">{{ merge.changes | join(", ") }} requested changes</span></div>
+              {%- else %}
+              <div class="mbox-check ok"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5 9-10"></path></svg><span class="grow">No changes requested</span></div>
+              {%- endif %}
+              {%- if merge.locks %}
+              <div class="mbox-check {{ merge.locks.class }}">{% if merge.locks.class == "ok" %}<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5 9-10"></path></svg>{% elif merge.locks.class == "err" %}<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6L6 18"></path></svg>{% elif merge.locks.class == "warn" %}<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8v5M12 17h.01"></path><path d="M10.3 3.9L2 18a2 2 0 0 0 1.7 3h16.6a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"></path></svg>{% else %}<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle></svg>{% endif %}<span class="grow">{{ merge.locks.text }}</span></div>
+              {%- endif %}
+              {%- if merge.held or merge.mine %}
+              <ul class="mbox-files">{% for lock in merge.held + merge.mine %}<li><span class="mono">{{ lock.path }}</span>{% if lock.handle %}<span class="user-cell"><span class="avatar" style="width: 20px; height: 20px; font-size: 9px">{{ lock.initials }}</span>{{ lock.handle }}</span>{% else %}<span class="dim">unknown holder</span>{% endif %}<span class="dim">{{ lock.when }}</span>{% if lock.stale %}<span class="badge warn">stale</span>{% endif %}</li>{% endfor %}</ul>
+              {%- endif %}
+            </div>
+            {%- endif %}
+            {%- if merge.commands %}
+            <div class="mbox-cmd"><div class="mbox-cmd-head"><span>Run with the Lore client</span></div><pre>{% for line in merge.commands %}{% if line.note %}<span class="note">{{ line.text }}</span>{% else %}{{ line.text }}{% endif %}{% if not loop.last %}
+{% endif %}{% endfor %}</pre></div>
+            {%- endif %}
+            {%- if may.reopen %}
+            <form class="mbox-foot" method="post" action="{{ href }}/reopen">
+              <input type="hidden" name="csrf" value="{{ user.csrf }}"><input type="hidden" name="cursor" value="{{ cursor }}">
+              <span class="grow"></span><button class="btn sm" type="submit">Reopen merge request</button>
+            </form>
+            {%- elif merge.kind == "changes" and merge.changes %}
+            <div class="mbox-foot"><span class="dim small">Push a fix and ask {{ merge.changes | join(", ") }} to review again.</span></div>
+            {%- elif merge.kind == "blocked" %}
+            <div class="mbox-foot"><span class="dim small">{% if merge.stale %}Ask {{ merge.stale | join(", ") }} to review the new revision.{% else %}Ask a reviewer to review this revision.{% endif %}</span></div>
+            {%- elif merge.revision %}
+            <div class="mbox-foot"><span class="grow"></span><a class="btn sm" href="{{ merge.revision }}">View merged revision</a></div>
+            {%- endif %}
+          </div>
+        </div>
+        <div class="panel" style="align-self: start">
+          <div class="side-sec"><div class="k">Reviewers{% if may.edit %}<details{% if open == "reviewers" %} open{% endif %} style="margin-left: auto"><summary class="btn sm ghost">Edit</summary><form class="stack" style="margin-top: 6px" method="post" action="{{ href }}/reviewers"><input type="hidden" name="csrf" value="{{ user.csrf }}"><input type="hidden" name="cursor" value="{{ cursor }}"><input class="input mono" name="reviewers" aria-label="Reviewer handles, comma-separated" placeholder="Name#1234, Other#5678" value="{{ reviewers_text }}"><button class="btn sm primary" type="submit">Save reviewers</button></form></details>{% endif %}</div>
+            {%- for reviewer in reviewers %}
+            <div class="rv-row"><span class="avatar" style="width: 20px; height: 20px; font-size: 9px">{{ reviewer.initials }}</span><span class="grow">{{ reviewer.handle }}{% if reviewer.by %} <span class="prov">{{ reviewer.by }}</span>{% endif %}</span>{% if reviewer.rounds > 0 %}<span class="dim small">round {{ reviewer.rounds }}</span>{% endif %}<span class="rs {{ reviewer.class }}"><span class="dot">{% if reviewer.class == "approved" %}<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5 9-10"></path></svg>{% elif reviewer.class == "changes" %}<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6L6 18"></path></svg>{% else %}<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle></svg>{% endif %}</span>{{ reviewer.label }}</span></div>
+            {%- endfor %}
+            <div class="small dim" style="margin-top: 6px">{{ approvals }}</div>
+          </div>
+          <div class="side-sec"><div class="k">Labels</div><div class="row">{% for label in head.labels %}<span class="lbl-chip">{{ label }}</span> {% endfor %}</div></div>
+          {%- if merge.held_side %}
+          <div class="side-sec"><div class="k">Locks in this merge request</div>
+            {%- for lock in merge.mine %}
+            <div class="rv-row"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" style="width: 14px; height: 14px; color: var(--accent)"><rect x="5" y="11" width="14" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 0 1 8 0v4"></path></svg><span class="grow mono small">{{ lock.path }}</span><span class="dim small">you</span></div>
+            {%- endfor %}
+            {%- for lock in merge.held %}
+            <div class="rv-row"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" style="width: 14px; height: 14px; color: var(--warn)"><rect x="5" y="11" width="14" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 0 1 8 0v4"></path></svg><span class="grow mono small">{{ lock.path }}</span><span class="dim small">{% if lock.handle %}{{ lock.handle }}{% else %}unknown holder{% endif %} · {{ lock.when }}</span></div>
+            {%- endfor %}
+          </div>
+          {%- endif %}
+          {%- if implements %}
+          <div class="side-sec"><div class="k">Implements</div>
+            {%- for row in implements.rows %}
+            <div class="rv-row"{% if not loop.first %} style="margin-top: 6px"{% endif %}><a class="key mono small" href="{{ row.href }}">{{ row.key }}</a><span class="grow small">{{ row.title }}</span><span class="badge {{ row.badge }}">{{ row.state }}</span></div>
+            {%- if row.plan %}
+            <div class="dim small">{{ row.plan }}</div>
+            {%- endif %}
+            {%- endfor %}
+            {%- if implements.more %}
+            <div class="dim small" style="margin-top: 6px">More items are linked than shown.</div>
+            {%- endif %}
+          </div>
+          {%- endif %}
+          <div class="side-sec"><div class="k">Details</div>
+            <dl class="props">
+              <dt>Id</dt><dd class="mono">mr:{{ head.number }}</dd>
+              {%- if head.source and head.target %}
+              <dt>Branches</dt><dd class="mono small"><span class="ref">{{ head.source }}</span> -> <span class="ref">{{ head.target }}</span></dd>
+              {%- endif %}
+              {%- if head_revision %}
+              <dt>Head</dt><dd class="mono small"><a href="{{ head_revision.href }}">{{ head_revision.label }}</a></dd>
+              {%- endif %}
+              {%- if revisions_count %}
+              <dt>Revisions</dt><dd>{{ revisions_count }}</dd>
+              {%- endif %}
+              {%- if binary %}
+              <dt>Binary</dt><dd class="chg"><span class="a">+{{ binary.added }}</span> <span class="d">−{{ binary.removed }}</span></dd>
+              {%- endif %}
+              <dt>Participants</dt><dd><span class="avs">{% for person in participants %}<span class="avatar" style="width: 20px; height: 20px; font-size: 9px" title="{{ person.handle }}">{{ person.initials }}</span>{% endfor %}</span></dd>
+            </dl>
+          </div>
+        </div>
+      </div>
+{% endblock %}

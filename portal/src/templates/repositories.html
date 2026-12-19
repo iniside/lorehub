@@ -1,0 +1,46 @@
+{% extends "shell.html" %}
+{% block head %}
+  <style>
+    .repo-name { font-family: var(--font-mono); font-weight: 600; color: var(--text); text-decoration: none; }
+    .ref { font-family: var(--font-mono); font-size: 12px; color: var(--text-2); }
+    .small { font-size: 12px; }
+  </style>
+{% endblock %}
+{% block content %}
+      <div class="page-head">
+        <div class="grow">
+          <h1>Repositories</h1>
+          <div class="muted">{% if user %}{{ count }} {{ "repository" if count == 1 else "repositories" }} you can access in {{ deployment or "—" }}. Access is set by a lead in Swarog Admin.{% else %}{{ count }} public {{ "repository" if count == 1 else "repositories" }} in {{ deployment or "—" }}. <a href="/login">Sign in</a> to see the private ones you have access to.{% endif %}</div>
+        </div>
+        {%- if user %}
+        <a class="btn primary" href="/new">New repository</a>
+        {%- endif %}
+      </div>
+      {%- if cut %}
+      <div class="banner warn">Only the first {{ cap }} repositories are shown: the list was cut at {{ cap }}.</div>
+      {%- endif %}
+      <div class="panel">
+        <form class="tbl-toolbar" method="get" action="/repositories" role="search">
+          <input class="input" style="width: 280px" type="search" name="q" value="{{ filter }}" placeholder="Filter by name or description" aria-label="Filter repositories">
+          <span class="grow"></span>
+          <span class="dim small">Sorted by last push</span>
+        </form>
+        <div class="panel-body flush">
+          {%- if rows %}
+          <table class="tbl">
+            <thead><tr><th>Name</th><th>Description</th><th>Default branch</th><th>Last push</th>{% if visibility %}<th>Visibility</th>{% endif %}<th style="text-align: right">Open merge requests</th><th style="text-align: right">Locks</th></tr></thead>
+            <tbody>
+              {%- for row in rows %}
+              <tr><td><a class="repo-name" href="{{ row.href }}">{{ row.name }}</a></td><td class="wrap muted">{{ row.description or "—" }}</td><td>{% if row.default_branch %}<span class="ref">{{ row.default_branch }}</span>{% else %}<span class="dim">—</span>{% endif %}</td><td>{% if row.pushed %}{{ row.pushed }}{% if row.pushed_by %} <span class="dim">· {{ row.pushed_by }}</span>{% endif %}{% else %}<span class="dim">—</span>{% endif %}</td>{% if visibility %}<td>{% if row.public %}<span class="badge info">Public</span>{% else %}<span class="badge plain">Private</span>{% endif %}</td>{% endif %}<td style="text-align: right">{% if row.open is none %}<span class="dim">—</span>{% else %}{{ row.open }}{% endif %}</td><td style="text-align: right">{% if row.locks is none %}<span class="dim">—</span>{% else %}{{ row.locks }}{% endif %}</td></tr>
+              {%- endfor %}
+            </tbody>
+          </table>
+          {%- elif filter %}
+          <div class="state compact"><div class="state-title">No repositories match</div><div class="state-detail">No name or description holds <span class="mono">{{ filter }}</span>.</div></div>
+          {%- else %}
+          <div class="state compact"><div class="state-title">No repositories</div><div class="state-detail">{% if user %}You cannot read any repository yet. Ask a lead to add you.{% else %}There is no public repository yet. Sign in to see the ones you have access to.{% endif %}</div></div>
+          {%- endif %}
+        </div>
+        <div class="panel-foot"><span class="dim small">{% if not visibility %}Repositories you have no access to are not listed. Ask a lead to add you.{% elif user %}Private repositories you have no access to are not listed. Ask a lead to add you.{% else %}Private repositories are not listed. Sign in to see the ones you have access to.{% endif %}</span></div>
+      </div>
+{% endblock %}

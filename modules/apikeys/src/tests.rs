@@ -1,0 +1,212 @@
+//! Unit tests for the dev-seed contract (pure, over the consts) + the `apikeys.keys`
+//! capability (the `Keys` trait the gateway resolves) over the live store — now hashed +
+//! role-JOINed. The pure role/key store CRUD lives in `store_tests.rs`.
+
+use super::*;
+use crate::store::Store;
+use crate::store_tests::{cleanup, db_test_lock, test_pool, unique_name};
+use apikeysapi::Keys as _;
+
+// ---- Unit: the dev-seed contract (no DB) -----------------------------------
+
+/// The `dev-client` ROLE carries the user-facing methods but NOT `match.report` (the
+/// trusted-server op — the harness's real negative case); `dev-server` is `full`. The dev
+/// KEYS map to those roles with the well-known plaintext secrets.
+#[test]
+fn dev_seed_role_and_key_contract() {
+    let client_policy = DEV_SEED_ROLES
+        .iter()
+        .find(|(name, _)| *name == "dev-client")
+        .expect("dev-client role seeded")
+        .1;
+    assert!(client_policy.split(',').any(|m| m == "accounts.login"));
+    assert!(client_policy.split(',').any(|m| m == "leaderboard.topScores"));
+    assert!(
+        !client_policy.split(',').any(|m| m == "match.report"),
+        "dev-client must NOT carry match.report (trusted-server op)"
+    );
+
+    // Wallet's split: the two READS are user-facing, the two MOVEMENTS are not. A
+    // user-facing key that could reach `wallet.credit`/`wallet.debit` would let a client
+    // move its own money — the one thing the contract's "no user-facing mutation" rules
+    // out. Asserted as whole entries, in BOTH directions: a positive-only check stays green
+    // if someone pastes the full method list in.
+    assert!(client_policy.split(',').any(|m| m == "wallet.myBalances"));
+    assert!(client_policy.split(',').any(|m| m == "wallet.listCurrencies"));
+    for movement in ["wallet.credit", "wallet.debit"] {
+        assert!(
+            !client_policy.split(',').any(|m| m == movement),
+            "dev-client must NOT carry {movement} — money is never movable from a user key"
+        );
+    }
+
+    let server_policy = DEV_SEED_ROLES
+        .iter()
+        .find(|(name, _)| *name == "dev-server")
+        .expect("dev-server role seeded")
+        .1;
+    assert_eq!(server_policy, "full");
+
+    // The keys reference those roles with the well-known plaintext secrets.
+    assert_eq!(
+        DEV_SEED_KEYS,
+        &[
+            ("dev-client", "dev-key-client", "dev-client"),
+            ("dev-server", "dev-key-server", "dev-server"),
+        ]
+    );
+}
+
+/// Every entry in the client policy is a `<prefix>.<method>` wire name (a single dot,
+/// non-empty halves) — guards against a stray comma/space creeping into the const.
+#[test]
+fn dev_client_policy_entries_are_wire_methods() {
+    for m in DEV_CLIENT_POLICY.split(',') {
+        let (prefix, method) = m.split_once('.').unwrap_or_else(|| panic!("no dot in {m:?}"));
+        assert!(!prefix.is_empty() && !method.is_empty(), "malformed method {m:?}");
+        assert_eq!(m.trim(), m, "stray whitespace in {m:?}");
+    }
+}
+
+/// Every entry names an operation that is actually served. The shape check above
+/// passes for any well-formed string, so a renamed op (`accounts.loginEpic` ->
+/// `accounts.loginFederated`) would leave this hand-maintained const stale with no
+/// gate red — the only symptom being a runtime 403 for `dev-key-client`.
+/// `opscatalog::OPERATIONS` is the method authority; its freshness against the live op
+/// surface is gated by `opscatalog-gen`'s `the_committed_catalog_is_fresh` test and by
+/// verifyctl's `codegen-freshness` stage, so this test holds only while that one is green.
+#[test]
+fn dev_client_policy_entries_exist_in_the_op_catalog() {
+    let catalog: std::collections::BTreeSet<&str> = opscatalog::OPERATIONS.iter().map(|op| op.method).collect();
+    for m in DEV_CLIENT_POLICY.split(',') {
+        assert!(
+            catalog.contains(m),
+            "dev-client policy names {m:?}, which is not a served operation — \
+             DEV_CLIENT_POLICY drifted from opscatalog::OPERATIONS"
+        );
+    }
+}
+
+/// User-facing ops deliberately OUTSIDE the dev-client role, each with the reason the
+/// reverse containment below demands instead of a silent omission.
+const DEV_CLIENT_EXCLUDED: &[(&str, &str)] = &[(
+    "match.report",
+    "the trusted-server op: dev-key-client must be DENIED it, which is the split-proof \
+     harness's real api-key negative case (K-series)",
+)];
+
+/// The converse of the containment above, and the drift this module could not otherwise
+/// see: a NEW `#[http]` op is reachable through the gateway the moment it is contributed
+/// (the user allow-list is derived from ops, not hand-listed), so forgetting it in
+/// `DEV_CLIENT_POLICY` leaves every gate green and only a runtime 403 for
+/// `dev-key-client` in both topologies. Every catalog op must be either in the policy or
+/// in [`DEV_CLIENT_EXCLUDED`] with its rationale.
+#[test]
+fn user_facing_catalog_ops_are_all_in_the_dev_client_policy() {
+    let policy: std::collections::BTreeSet<&str> = DEV_CLIENT_POLICY.split(',').collect();
+    let excluded: std::collections::BTreeSet<&str> = DEV_CLIENT_EXCLUDED.iter().map(|(m, _)| *m).collect();
+    for op in opscatalog::OPERATIONS {
+        assert!(
+            matches!(op.auth, "none" | "user"),
+            "{} carries auth {:?}, an identity class this test has never reviewed against \
+             the dev-client role — decide whether dev-key-client should reach it",
+            op.method,
+            op.auth
+        );
+        if excluded.contains(op.method) {
+            assert!(
+                !policy.contains(op.method),
+                "{} is listed in DEV_CLIENT_EXCLUDED yet present in DEV_CLIENT_POLICY",
+                op.method
+            );
+            continue;
+        }
+        assert!(
+            policy.contains(op.method),
+            "{} is a user-facing operation the gateway dispatches, but DEV_CLIENT_POLICY \
+             does not grant it — add it, or add it to DEV_CLIENT_EXCLUDED with the reason",
+            op.method
+        );
+    }
+    let catalog: std::collections::BTreeSet<&str> = opscatalog::OPERATIONS.iter().map(|op| op.method).collect();
+    for (method, _) in DEV_CLIENT_EXCLUDED {
+        assert!(
+            catalog.contains(method),
+            "DEV_CLIENT_EXCLUDED names {method:?}, which is no longer a served operation — \
+             remove the stale exception"
+        );
+    }
+}
+
+// ---- Integration: the Keys capability over the live store ------------------
+
+#[tokio::test]
+async fn capability_lookup_known_unknown_revoked() {
+    let _guard = db_test_lock().await;
+    let Some(pool) = test_pool().await else { return };
+    let svc = Service {
+        store: Store { pool: pool.clone() },
+    };
+    let base = unique_name(&pool).await;
+    let role = format!("{base}-role");
+    let key = format!("{base}-key");
+    svc.store.create_role(&role, "accounts.login").await.unwrap();
+    let (secret, _prefix) = svc.store.create_key(&key, &role, "tester").await.unwrap();
+
+    // Known → Ok(Some(record)) with the resolved ROLE policy.
+    assert_eq!(
+        svc.lookup_key(secret.clone()).await.unwrap(),
+        Some(apikeysapi::KeyRecord {
+            name: key.clone(),
+            policy: "accounts.login".into()
+        })
+    );
+    // Unknown → Ok(None).
+    assert_eq!(svc.lookup_key(format!("{base}-nope")).await.unwrap(), None);
+    // Revoked → Ok(None).
+    svc.store.revoke_key(&key).await.unwrap();
+    assert_eq!(svc.lookup_key(secret).await.unwrap(), None);
+
+    cleanup(&pool, &base).await;
+}
+
+/// The dev-seed MECHANISM (test-prefixed, never touching the shared harness rows): a KNOWN
+/// plaintext secret resolves via its stored SHA-256 digest to the role's policy — the same
+/// path `X-Api-Key: dev-key-server` takes (splitproof K3/K4 + smoke depend on it).
+#[tokio::test]
+async fn dev_seed_mechanism_known_secret_resolves_role_policy() {
+    let _guard = db_test_lock().await;
+    let Some(pool) = test_pool().await else { return };
+    let svc = Service {
+        store: Store { pool: pool.clone() },
+    };
+    let base = unique_name(&pool).await;
+    let server_role = format!("{base}-server");
+    let client_role = format!("{base}-client");
+    let server_key = format!("{base}-server-key");
+    let client_key = format!("{base}-client-key");
+    let server_secret = format!("{base}-dev-key-server");
+    let client_secret = format!("{base}-dev-key-client");
+
+    svc.store.upsert_seed_role(&server_role, "full").await.unwrap();
+    svc.store
+        .upsert_seed_role(&client_role, DEV_CLIENT_POLICY)
+        .await
+        .unwrap();
+    svc.store
+        .upsert_seed_key(&server_key, &server_secret, &server_role)
+        .await
+        .unwrap();
+    svc.store
+        .upsert_seed_key(&client_key, &client_secret, &client_role)
+        .await
+        .unwrap();
+
+    // The server key resolves to `full`.
+    assert_eq!(svc.lookup_key(server_secret).await.unwrap().unwrap().policy, "full");
+    // The client key resolves and does NOT authorize match.report.
+    let client = svc.lookup_key(client_secret).await.unwrap().unwrap();
+    assert!(!client.policy.split(',').any(|m| m == "match.report"));
+
+    cleanup(&pool, &base).await;
+}

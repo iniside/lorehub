@@ -1,0 +1,55 @@
+[package]
+name = "app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+lifecycle = { workspace = true }
+edge = { workspace = true }
+# The reserved `__describe` op's manifest type + `DESCRIBE_SLOT` (routing-as-data SERVE
+# side): `run` drains the slot and registers the ONE describe op per edge-serving process.
+opsapi = { workspace = true }
+controlplane = { workspace = true }
+controlplanerpc = { workspace = true }
+bus = { workspace = true }
+asyncevents = { workspace = true }
+invalidation = { workspace = true }
+push = { workspace = true }
+# Registers the invalidation plane's collectors (it must not depend on core/metrics — a
+# cycle, since metrics is a lifecycle::Module and lifecycle depends on invalidation).
+metrics = { workspace = true }
+httpmw = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time", "net", "signal"] }
+axum = { workspace = true }
+# Native TLS termination for the HTTP front (admin hardening Step 4): axum-server
+# serves the SAME router over rustls when `Config::with_tls` is set (cert/key files or
+# rustls-acme's TLS-ALPN-01 Let's Encrypt flow). Both ring-pinned — see the workspace
+# Cargo.toml note; `futures` for the ACME state driver stream.
+axum-server = { workspace = true }
+rustls-acme = { workspace = true }
+rustls = { workspace = true }
+futures = { workspace = true }
+sqlx = { workspace = true }
+pgpipe = { workspace = true }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+testdb = { workspace = true }
+async-trait = { workspace = true }
+# The startup-order integration test (invalidation first refresh BEFORE durable
+# delivery) emits/subscribes a throwaway JSON event through the real boot path.
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+# The TLS files-mode integration test: rcgen mints a localhost cert, reqwest (rustls,
+# ring — same provider stack) trusts it and round-trips through the real TLS branch.
+rcgen = { workspace = true }
+reqwest = { workspace = true }
+# The Step 9a WebSocket-upgrade proof needs a real client speaking RFC 6455 against a
+# bound listener (`oneshot` carries no `hyper::upgrade::OnUpgrade`, so no upgrade can
+# happen off-socket). Same 0.29 line axum's `ws` feature already locks, default
+# features (`connect` + `handshake`) — no TLS stack, no new lock entries.
+tokio-tungstenite = "0.29"

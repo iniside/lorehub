@@ -1,0 +1,22 @@
+[package]
+name = "reviewapi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# The review module's PURE, transport-free contract: the client-facing `User`
+# capability over merge requests between two branches of a Lore repository, its wire
+# types and bounds. `#[rpc]` generates the transport-FREE surface into `user_rpc`, plus
+# the metadata-callback macro the sibling `reviewrpc` glue crate expands. NO `edge`
+# dependency.
+[dependencies]
+opsapi = { workspace = true }
+rpc-macro = { workspace = true }
+async-trait = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+# Pins that MAX_VIEWED_CURSOR_BYTES holds the stated cursor encoding of a longest path.
+base64 = { workspace = true }

@@ -1,0 +1,311 @@
+[workspace]
+resolver = "2"
+members = [
+    "core/registry",
+    "core/contrib",
+    "core/bus",
+    "core/lifecycle",
+    "core/opsapi",
+    "core/edge",
+    "core/app",
+    "core/asyncevents",
+    "core/invalidation",
+    "core/remote",
+    "core/push",
+    "core/metrics",
+    "core/httpmw",
+    "core/controlplane",
+    "core/controlplane-rpc",
+    "core/admin",
+    "core/pgpipe",
+    "tools/rpc-macro",
+    "tools/rpc-contract-model",
+    "tools/define-sites",
+    "tools/testdb",
+    "tools/adminctl",
+    "tools/accountsctl",
+    "tools/authzctl",
+    "tools/apikeysctl",
+    "tools/tracker-cli",
+    "tools/lore-import",
+    "api/accounts/api",
+    "api/accounts/rpc",
+    "api/accounts/events",
+    "api/apikeys/api",
+    "api/apikeys/rpc",
+    "api/characters/events",
+    "api/match/events",
+    "api/config/events",
+    "api/scheduler/events",
+    "api/wallet/events",
+    "api/notifications/api",
+    "api/notifications/rpc",
+    "api/friends/events",
+    "api/groups/events",
+    "api/tracker/api",
+    "api/tracker/rpc",
+    "api/authz/api",
+    "api/authz/rpc",
+    "api/lorehub/api",
+    "api/lorehub/rpc",
+    "api/lorehub/events",
+    "api/review/api",
+    "api/review/rpc",
+    "api/review/events",
+    "modules/apikeys",
+    "modules/gateway",
+    "modules/accounts",
+    "modules/audit",
+    "modules/scheduler",
+    "modules/notifications",
+    "modules/authz",
+    "modules/lorehub",
+    "modules/review",
+    "modules/tracker",
+    "opscatalog",
+    "vendor/lore-wire",
+    "shared/lore-fragment",
+    "shared/plan-markdown",
+    "shared/shell-assign",
+    "portal",
+    "cmd/server",
+]
+# The patched sqlx-core is third-party code (`vendor/sqlx-core/SWAROG-PATCH.md`), built
+# through [patch.crates-io] below but not linted or tested as a member.
+exclude = ["vendor/sqlx-core"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "EUPL-1.2"
+publish = false
+
+# Dev-build debuginfo trimming — keeps target/ from ballooning (full debug=2 on
+# every dependency produced ~450 GB / 1M files). Own crates keep line tables for
+# readable panic backtraces (file:line); dependencies get none (never step-debugged).
+[profile.dev]
+debug = "line-tables-only"
+incremental = false
+
+[profile.dev.package."*"]
+debug = false
+strip = "none"
+
+# Pinned once here, referenced by `.workspace = true` in each crate. Keeps the
+# leaf foundations on one coherent set of async/DB/serde versions.
+[workspace.dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+async-trait = "0.1"
+anyhow = "1"
+tempfile = "3"
+thiserror = "1"
+tracing = "0.1"
+# `ws`: the push hub's `GET /push` WebSocket upgrade on the gateway front door.
+# DEFAULT FEATURES STAY ON — `ws` needs axum's own `tokio` feature, and dropping the
+# defaults would also drop `http1`/`json`/`query`/`form`, which every route here uses.
+# It pulls tokio-tungstenite + sha1 + base64 and NO TLS stack (the WebSocket rides the
+# already-terminated HTTP connection), so the ring-only rustls pin is untouched.
+axum = { version = "0.8.9", features = ["ws"] }
+sqlx = { version = "0.9.1", features = ["postgres", "runtime-tokio", "tls-rustls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+futures = "0.3"
+proptest = "1"
+tokio-postgres = "0.7"
+deadpool-postgres = "0.14"
+# HTTP client for the accounts module (Epic JWKS fetch + OAuth code exchange).
+# rustls to align with the edge stack's TLS; default (native-tls) features off.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+windows-sys = "0.59"
+# Link-time registries (controlplane's `drawn_enums`): link sections, no code before main, no C.
+linkme = "0.3"
+# lore's ancestry walk checks a revision's state against its signature, as Lore hashes it. `pure`:
+# the portable Rust implementation, no C or assembly built.
+blake3 = { version = "1", default-features = false, features = ["std", "pure"] }
+hdrhistogram = "7"
+# loadgen's WS user front. Default features only: the client handshake, no TLS stack, as axum's `ws`.
+# The 0.29 line axum 0.8.9's `ws` feature resolves, so the lock keeps one tokio-tungstenite.
+tokio-tungstenite = "0.29"
+
+# Identity stack for the accounts module (Step 6): argon2id password hashing (PHC
+# string format — byte-compatible with Go's $argon2id$v=19$m=…,t=…,p=…$salt$hash),
+# OIDC id_token verification against a JWKS, random session tokens, base64url token
+# rendering, and authorize-URL building for the Epic web OAuth flow.
+argon2 = "0.5"
+jsonwebtoken = "9"
+rand = "0.8"
+base64 = "0.22"
+url = "2"
+# The OIDC signing keys: ES256 generation and AES-256-GCM sealing. ring is already in the
+# tree through rustls; aws-lc-rs must stay out.
+ring = "0.17"
+
+# gRPC for Lore's services (`vendor/lore-wire`). tonic without its defaults: `codegen`
+# and `channel` are what the generated stubs use; `router` and TLS stay off:
+# `modules/lorehub` dials https through its own rustls connector. The
+# `dep-invariants` verify stage holds the lock to one axum and no aws-lc.
+tonic = { version = "0.14.6", default-features = false, features = ["codegen", "channel"] }
+tonic-prost = "0.14.6"
+prost = "0.14"
+prost-types = "0.14"
+
+# SHA-256 for the apikeys module: API-key secrets are high-entropy, so they are
+# stored as a deterministic SHA-256 digest (indexable O(1) lookup + show-once +
+# prefix), NOT a password-KDF (argon2 can't be indexed). RustCrypto, ring-free.
+sha2 = "0.10"
+
+# Cookie parsing for the admin portal's session auth (the axum 0.8 line). Only the
+# `cookie` feature — `core/admin` reads `admin_session` via `CookieJar` and
+# writes Set-Cookie headers itself (exact flag control, no extra `time` dep).
+axum-extra = { version = "0.12.6", features = ["cookie"] }
+
+# CIDR containment for the httpmw trusted-proxy client-IP walk (Step 13). A tiny,
+# ubiquitous crate; the security-critical XFF walk is ours, only bit-masking is ipnet's.
+ipnet = "2"
+
+# Native TLS termination for the HTTP front (admin hardening Step 4). BOTH pinned to
+# the ring provider — the crypto-provider trap: axum-server's `tls-rustls` feature and
+# rustls-acme's default features drag `aws-lc-rs` (NASM/CMake native build, and a second
+# provider that breaks rustls's single-provider auto-detection). So: axum-server with
+# ONLY `tls-rustls-no-provider`, rustls-acme with default features OFF plus `ring`
+# (provider), `axum` (AxumAcceptor glue over axum-server 0.8 — verified: rustls-acme
+# 0.15's `axum` feature depends on `axum-server ^0.8`), and `webpki-roots` (trust roots
+# for the ACME directory HTTPS client; without it `AcmeConfig::new` doesn't exist).
+# `cargo tree -i aws-lc-rs` must stay EMPTY — checked by the Step 4 gate.
+axum-server = { version = "0.8", default-features = false, features = ["tls-rustls-no-provider"] }
+rustls-acme = { version = "0.15", default-features = false, features = ["ring", "axum", "webpki-roots"] }
+
+# SMTP client for the mail module's `smtp` provider. Same crypto-provider discipline as
+# the TLS block above: default features OFF (they drag `native-tls` and a connection
+# pool), and `tokio1-rustls-tls` selects `ring` explicitly — `cargo tree -i aws-lc-rs`
+# must stay EMPTY. `smtp-transport` arms only tokio's `rt`/`time`/`net`, never `process`,
+# which resolver-2 would unify workspace-wide into weles's island.
+lettre = { version = "0.11", default-features = false, features = ["tokio1-rustls-tls", "smtp-transport", "builder"] }
+
+# QUIC + mutual TLS stack for the edge transport. Pinned once here.
+quinn = "0.11"
+socket2 = "0.6"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+rustls-pki-types = "1"
+rustls-platform-verifier = "0.7"
+rcgen = "0.13"
+# The mail tests' TLS relay acceptor. Default features OFF: they select `aws_lc_rs`.
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+
+# proc-macro toolchain for the `#[rpc]` codegen crate.
+syn = { version = "2", features = ["full", "extra-traits"] }
+quote = "1"
+proc-macro2 = "1"
+
+# Structured-logging subscriber for the process entrypoints (server + the two *-svc).
+tracing-subscriber = "0.3"
+
+# Templating for the admin portal (Go used html/template): the embedded admin page
+# rendered over serde view models, auto-escaping on the `.html` template name.
+minijinja = "2"
+
+# Lore's fragment leaf decoder (shared/lore-fragment, used by the portal and modules/lorehub), pure
+# Rust — archcheck rule 24 keeps shared crates and the portal off C and off any runtime: LZ4 raw
+# blocks and standard Zstd frames, the two codecs loreserver stores content with.
+lz4_flex = { version = "0.14", default-features = false, features = ["std", "safe-encode", "safe-decode"] }
+ruzstd = "0.9"
+
+# The Lore portal renders a folder's README.md (D9); the HTML writer only, no CLI or SIMD features.
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+
+# The Lore portal's revision diffs (D8): line diffs, pure Rust.
+similar = { version = "2", default-features = false, features = ["text"] }
+
+# HTTP metrics (Go used prometheus/client_golang): a PRIVATE registry + the two labeled
+# collectors + text exposition. `default-features = false` drops the `process` collector
+# (procfs/libc — unavailable/awkward on Windows); the registry, vecs and TextEncoder we
+# use are always available. Default histogram buckets match Go's prometheus.DefBuckets.
+prometheus = { version = "0.13", default-features = false }
+
+# ---- Foundations (core/): leaves import only each other, never a module. ----
+registry = { path = "core/registry" }
+contrib = { path = "core/contrib" }
+bus = { path = "core/bus" }
+lifecycle = { path = "core/lifecycle" }
+opsapi = { path = "core/opsapi" }
+edge = { path = "core/edge" }
+app = { path = "core/app" }
+# Process infrastructure in core/: asyncevents (the durable-events plane, owned by
+# app::run) and remote (the topology-blind registry SWAP; generic — imports no api/ crate).
+asyncevents = { path = "core/asyncevents" }
+invalidation = { path = "core/invalidation" }
+remote = { path = "core/remote" }
+push = { path = "core/push" }
+metrics = { path = "core/metrics" }
+httpmw = { path = "core/httpmw" }
+controlplane = { path = "core/controlplane" }
+controlplanerpc = { path = "core/controlplane-rpc" }
+admin = { path = "core/admin" }
+pgpipe = { path = "core/pgpipe" }
+
+# ---- Tooling (tools/): the #[rpc] codegen. ----
+rpc-macro = { path = "tools/rpc-macro" }
+rpc-contract-model = { path = "tools/rpc-contract-model" }
+define-sites = { path = "tools/define-sites" }
+# Test support, dev-dependency ONLY: the single authority deciding whether an
+# unreachable Postgres skips a test (strict by default) or fails the run.
+testdb = { path = "tools/testdb" }
+
+# ---- Contract surfaces (api/<name>/): shared by modules, import no module.
+# `<name>api` is the PURE contract a domain consumer may import (rule 4);
+# `<name>rpc` is the generated transport glue (own module + remote + cmd only). ----
+schedulerevents = { path = "api/scheduler/events" }
+accountsapi = { path = "api/accounts/api" }
+accountsrpc = { path = "api/accounts/rpc" }
+accountsevents = { path = "api/accounts/events" }
+apikeysapi = { path = "api/apikeys/api" }
+apikeysrpc = { path = "api/apikeys/rpc" }
+configevents = { path = "api/config/events" }
+charactersevents = { path = "api/characters/events" }
+matchevents = { path = "api/match/events" }
+walletevents = { path = "api/wallet/events" }
+notificationsapi = { path = "api/notifications/api" }
+notificationsrpc = { path = "api/notifications/rpc" }
+friendsevents = { path = "api/friends/events" }
+groupsevents = { path = "api/groups/events" }
+trackerapi = { path = "api/tracker/api" }
+trackerrpc = { path = "api/tracker/rpc" }
+authzapi = { path = "api/authz/api" }
+authzrpc = { path = "api/authz/rpc" }
+lorehubapi = { path = "api/lorehub/api" }
+lorehubrpc = { path = "api/lorehub/rpc" }
+lorehubevents = { path = "api/lorehub/events" }
+lorefragment = { path = "shared/lore-fragment" }
+planmarkdown = { path = "shared/plan-markdown" }
+shellassign = { path = "shared/shell-assign" }
+reviewapi = { path = "api/review/api" }
+reviewrpc = { path = "api/review/rpc" }
+reviewevents = { path = "api/review/events" }
+
+# ---- Generated ops catalog (neutral leaf data crate; imports nothing). ----
+opscatalog = { path = "opscatalog" }
+
+# ---- Module implementations (modules/): private impl, reachable only from cmd/. ----
+apikeys = { path = "modules/apikeys" }
+gateway = { path = "modules/gateway" }
+accounts = { path = "modules/accounts" }
+audit = { path = "modules/audit" }
+scheduler = { path = "modules/scheduler" }
+notifications = { path = "modules/notifications" }
+authz = { path = "modules/authz" }
+lorehub = { path = "modules/lorehub" }
+review = { path = "modules/review" }
+tracker = { path = "modules/tracker" }
+lore-wire = { path = "vendor/lore-wire" }
+# ---- Demo crates (demos/): non-shipping, importable ONLY by cmd/server (archcheck). ----
+
+# ---- Composition-root libs (cmd/): each cmd/<name> package now also exports a `lib.rs`
+# (Step 10) carrying `pub fn modules(&ProcessWiring, …) -> Vec<Box<dyn Module>>` — the
+# SAME module list its `main.rs` boots. `tools/checkmodules` is their one non-`cmd/*`
+# consumer, so it can build both the Monolith and Split deployment profiles from the
+# real composition, not a hand-mirrored copy. ----
+server = { path = "cmd/server" }
+
+[patch.crates-io]
+# sqlx's pool flushes instead of pinging a connection on release (`vendor/sqlx-core/SWAROG-PATCH.md`).
+sqlx-core = { path = "vendor/sqlx-core" }

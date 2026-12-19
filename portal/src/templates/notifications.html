@@ -1,0 +1,84 @@
+{% extends "shell.html" %}
+{% block head %}
+  <style>
+    .mr-id { font-family: var(--font-mono); color: var(--text-3); font-size: 12px; }
+    .n-row { display: grid; grid-template-columns: 10px 26px 1fr auto; gap: 10px; align-items: start; padding: 10px 14px; border-bottom: 1px solid var(--border); font-size: 13px; }
+    .n-row:last-child { border-bottom: 0; }
+    .n-row .u { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); margin-top: 8px; }
+    .n-row.read .u { background: transparent; }
+    .n-row.read { color: var(--text-2); }
+    .n-row .t { line-height: 1.45; }
+    .n-row .meta { font-size: 11.5px; color: var(--text-3); margin-top: 2px; }
+    .n-row .acts { display: flex; gap: 6px; align-items: center; }
+    .n-row .acts form { margin: 0; }
+    .tbl-toolbar a.filter-chip { text-decoration: none; }
+    .tbl-toolbar .menu { max-height: 320px; overflow-y: auto; min-width: 200px; }
+    .tbl-toolbar .menu-item { text-decoration: none; }
+    .n-quote { margin-top: 6px; padding: 6px 10px; border-left: 2px solid var(--border); color: var(--text-2); font-size: 12.5px; white-space: pre-wrap; }
+  </style>
+{% endblock %}
+{% block content %}
+      {%- from "notification-icon.html" import n_icon %}
+      <div class="page-head">
+        <div class="grow">
+          <h1>Notifications</h1>
+          <div class="sub">Activity on your merge requests and reviews.</div>
+        </div>
+        {%- if days is not none and newest and shows_unread %}
+        <form method="post" action="/notifications/read">
+          <input type="hidden" name="csrf" value="{{ user.csrf }}">
+          <input type="hidden" name="tab" value="{{ tab }}">
+          <input type="hidden" name="repository" value="{{ repository }}">
+          <input type="hidden" name="kind" value="{{ kind }}">
+          <input type="hidden" name="up_to" value="{{ newest }}">
+          <button class="btn" type="submit">Mark all as read</button>
+        </form>
+        {%- endif %}
+      </div>
+      {%- if banner %}
+      <div class="banner {{ banner.class }}" style="margin-bottom: 12px"><div class="grow">{{ banner.lead }}{% if banner.name %}<span class="mono">{{ banner.name }}</span>{% endif %}{{ banner.tail }}</div></div>
+      {%- endif %}
+      <div class="panel">
+        <div class="tabs">
+          {%- for t in tabs %}
+          <a class="tab{% if t.on %} on{% endif %}" href="{{ t.href }}">{{ t.label }}{% if t.count is not none %} <span class="count"{% if filtered %} title="{{ t.count }} unread in your inbox"{% endif %}>{{ t.count }}</span>{% endif %}</a>
+          {%- endfor %}
+        </div>
+        <div class="tbl-toolbar">
+          {%- for chip in chips %}
+          {%- if chip.value is not none %}
+          <a class="filter-chip" href="{{ chip.clear }}" aria-label="Clear the {{ chip.label }} filter">{{ chip.label }}: <b>{{ chip.value }}</b><span class="x">×</span></a>
+          {%- else %}
+          <div data-pop>
+            <button class="filter-chip add" type="button" data-pop-toggle aria-haspopup="menu" aria-expanded="false">{{ chip.label }}</button>
+            <div class="menu" role="menu">
+              {%- for option in chip.options %}
+              <a class="menu-item" role="menuitem" href="{{ option.href }}">{{ option.label }}</a>
+              {%- else %}
+              <div class="menu-item disabled" role="presentation">{{ chip.none }}</div>
+              {%- endfor %}
+            </div>
+          </div>
+          {%- endif %}
+          {%- endfor %}
+          <span class="grow"></span><span class="dim small">Newest first</span>
+        </div>
+        <div class="panel-body flush">
+          {%- if days is none %}
+          <div class="state compact"><div class="state-title">Inbox could not be read</div><div class="state-detail">Your notifications could not be read right now. Try again later.</div></div>
+          {%- elif days %}
+          {%- for day in days %}
+          {%- if day.label %}
+          <div class="tl-day" style="padding: 8px 14px 0">{{ day.label }}</div>
+          {%- endif %}
+          {%- for row in day.rows %}
+          <div class="n-row{% if not row.unread %} read{% endif %}"><span class="u"></span>{{ n_icon(row.kind, row.tone) }}<div><div class="t">{% if row.actor %}<b>{{ row.actor }}</b> {% endif %}{{ row.verb }}{% if row.href %} {% if row.number > 0 %}<span class="mr-id">!{{ row.number }}</span> {% endif %}<a href="{{ row.href }}">{{ row.title }}</a>{% endif %}</div>{% if row.body %}<div class="n-quote">{{ row.body }}</div>{% endif %}<div class="meta">{% if row.repository %}<a class="mono" href="{{ row.repository_href }}">{{ row.repository }}</a> · {% endif %}{% if row.file %}<span class="mono">{{ row.file }}</span>{% if row.line %} line {{ row.line }}{% endif %} · {% endif %}{{ row.when }}</div></div><div class="acts">{% if row.review_href %}<a class="btn sm primary" href="{{ row.review_href }}">Start review</a>{% endif %}{% if row.unread %}<form method="post" action="{{ row.read_href }}"><input type="hidden" name="csrf" value="{{ user.csrf }}"><input type="hidden" name="tab" value="{{ tab }}"><input type="hidden" name="repository" value="{{ repository }}"><input type="hidden" name="kind" value="{{ kind }}"><button class="btn sm ghost" type="submit">Mark as read</button></form>{% endif %}</div></div>
+          {%- endfor %}
+          {%- endfor %}
+          {%- else %}
+          <div class="state compact"><div class="state-title">{% if tab == "unread" %}No unread notifications{% else %}No notifications{% endif %}</div></div>
+          {%- endif %}
+        </div>
+        <div class="tbl-foot">{% if days is none %}Inbox unknown.{% elif tab == "unread" %}{{ unread }} unread{% if filtered %} in your inbox{% endif %}{% endif %}<div class="pager">{% if first %}<a class="btn sm" href="{{ first }}">Newest</a>{% else %}<button class="btn sm" type="button" disabled>Newest</button>{% endif %}{% if next %}<a class="btn sm" href="{{ next }}">Show older</a>{% else %}<button class="btn sm" type="button" disabled>Show older</button>{% endif %}</div></div>
+      </div>
+{%- endblock %}

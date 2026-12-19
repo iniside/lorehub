@@ -1,0 +1,128 @@
+{% extends "shell.html" %}
+{% block head %}
+{%- import "merge-request-actions.html" as actions %}
+  {{ actions.styles() }}
+  <style>
+    .mr-id { font-family: var(--font-mono); color: var(--text-3); font-size: 12px; }
+    .ref { font-family: var(--font-mono); font-size: 12px; color: var(--text-2); }
+    .mr-head h1 { font-size: 18px; letter-spacing: -.01em; }
+    .small { font-size: 12px; }
+    .prov { display: inline-flex; align-items: center; height: 16px; padding: 0 6px; margin-left: 4px; border-radius: 8px; font-family: var(--font-mono); font-size: 10.5px; font-weight: 400; color: var(--text-3); background: var(--muted-soft); border: 1px solid var(--border); white-space: nowrap; }
+    .dv tr.threads td { padding: 8px 14px; background: var(--surface-2); }
+    .above { padding: 8px 14px; border-bottom: 1px solid var(--border); }
+    .above .lbl { font-size: 12px; color: var(--text-3); margin-bottom: 6px; }
+    .dv tr.line-form td { padding: 8px 14px; background: var(--surface-2); }
+    .dfile-head form { display: inline; }
+    .sizechg { font-size: 12px; font-variant-numeric: tabular-nums; }
+    .fl-row:target { background: var(--selected); }
+  </style>
+{% endblock %}
+{% macro show_thread(thread) %}
+          <div class="thread{% if thread.resolved %} resolved{% endif %}" style="max-width: none">
+            {%- if thread.resolved %}<div class="thread-foot dim small" style="border-bottom: 1px solid var(--border)">Resolved{% if thread.resolved_by_handle %} by {{ thread.resolved_by_handle }}{% endif %}</div>{% endif %}
+            {%- if thread.root %}
+            <div class="cmt"><span class="avatar" style="width: 24px; height: 24px; font-size: 11px">{{ thread.root.initials }}</span><div><div class="h"><b>{{ thread.root.author }}</b>{% if thread.root.by %} <span class="prov">{{ thread.root.by }}</span>{% endif %} · {{ thread.root.when }}{% if thread.root.file %} · on <span class="mono">{{ thread.root.file }}</span>{% if thread.root.line %} line {{ thread.root.line }}{% endif %}{% endif %}</div><div class="md">{{ thread.root.body | safe }}</div></div></div>
+            {%- endif %}
+            {%- for reply in thread.replies %}
+            <div class="cmt"><span class="avatar" style="width: 24px; height: 24px; font-size: 11px">{{ reply.initials }}</span><div><div class="h"><b>{{ reply.author }}</b>{% if reply.by %} <span class="prov">{{ reply.by }}</span>{% endif %} · {{ reply.when }}</div><div class="md">{{ reply.body | safe }}</div></div></div>
+            {%- endfor %}
+          </div>
+{%- endmacro %}
+{% macro comment_form(diff, href, revision, csrf) %}
+          <form id="c" method="post" action="{{ href }}/files/comment" aria-label="Comment on {{ diff.path }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="file" value="{{ diff.file }}"><input type="hidden" name="line" value="{{ diff.form.line }}"><input type="hidden" name="side" value="{{ diff.form.side }}"><input type="hidden" name="revision" value="{{ revision }}">
+            <textarea class="textarea" name="body" style="min-height: 70px; font-family: var(--font-sans)" placeholder="{{ "Comment on the whole file" if diff.form.line == 0 else "Comment on this line" }}" aria-label="Comment">{{ diff.form.body }}</textarea>
+            <div class="row" style="margin-top: 6px; gap: 8px"><button class="btn primary" type="submit">Comment</button><a class="btn" href="{{ href }}/files">Cancel</a></div>
+          </form>
+{%- endmacro %}
+{% block crumbs %}<a href="/merge-requests">Merge requests</a><span class="sep">/</span><a class="mono" href="{{ repo_href }}">{{ repo_name }}</a><span class="sep">/</span><span class="cur mono">!{{ head.number }}</span>{% endblock %}
+{% block content %}
+{%- import "merge-request-actions.html" as actions %}
+      <div class="page-head mr-head">
+        <div class="grow">
+          <h1>{{ head.title }} <span class="mr-id" style="font-size: 16px">!{{ head.number }}</span></h1>
+          <div class="row" style="margin-top: 6px; gap: 10px; font-size: 12.5px; color: var(--text-2)">
+            <span class="badge {{ head.badge }}">{{ head.state }}</span>
+            <span class="user-cell"><span class="avatar" style="width: 20px; height: 20px; font-size: 9px">{{ head.initials }}</span>{{ head.author }}</span> wants to merge {% if revisions_text %}{{ revisions_text }} from {% endif %}<span class="ref">{{ head.source }}</span> into <span class="ref">{{ head.target }}</span>
+            <span class="dim">· opened {{ head.opened }}</span>
+          </div>
+        </div>
+        {%- if may.edit %}
+        {{ actions.edit_pop(href, user.csrf, cursor, edit_title, edit_description, false) }}
+        {%- endif %}
+        {%- if may.review %}
+        {{ actions.review_pop(href, user.csrf, cursor, review_body, review_verdict, cancel, false, false, revision) }}
+        {%- endif %}
+      </div>
+      {% include "merge-request-tabs.html" %}
+      {%- if banner %}
+      <div class="banner {{ banner.class }}" style="margin-bottom: 12px"><div class="grow">{{ banner.lead }}{% if banner.name %}<span class="mono">{{ banner.name }}</span>{% endif %}{{ banner.tail }}</div></div>
+      {%- endif %}
+      {%- if failed %}
+      <div class="banner err" style="margin-bottom: 12px"><div class="grow">The changes could not be read right now. Try again later.</div></div>
+      {%- else %}
+      {%- if fork_unknown %}
+      <div class="banner info">The fork point of <span class="ref">{{ head.source }}</span> from <span class="ref">{{ head.target }}</span> is unknown: the changes are compared with the revision the merge request was opened on.</div>
+      {%- endif %}
+      {%- if cut %}
+      <div class="banner warn">Only the first {{ cap }} changes are shown: the diff was cut at {{ cap }}.</div>
+      {%- endif %}
+      {%- if late %}
+      <div class="banner warn">Loreserver did not answer in time: {{ sections | length }} {{ "changed file is" if sections | length == 1 else "changed files are" }} diffed, the other {{ undiffed }} are only listed.</div>
+      {%- endif %}
+      {%- if viewed_failed %}
+      <div class="banner warn">Which files you viewed could not be read right now.</div>
+      {%- elif viewed_more %}
+      <div class="banner info">You marked more files viewed than one read shows: the files past them show as not viewed.</div>
+      {%- endif %}
+      {%- if locks_failed %}
+      <div class="banner warn">The locks on the source branch could not be read right now: the files show no lock.</div>
+      {%- elif locks_more %}
+      <div class="banner info">The source branch holds more than the {{ lock_page }} locks read: files past them may be locked by others.</div>
+      {%- endif %}
+      {%- if more_comments %}
+      <div class="banner info">Only the threads on the first page of comments are shown here.</div>
+      {%- endif %}
+      {%- if elsewhere %}
+      <div class="panel" aria-label="Threads on files not shown">
+        <div class="panel-head"><div class="panel-title">Threads on files with no diff shown</div></div>
+        <div class="panel-body">
+          {%- for thread in elsewhere %}{{ show_thread(thread) }}{% endfor %}
+        </div>
+      </div>
+      {%- endif %}
+      <div class="row" style="margin-bottom: 10px; gap: 10px">
+        <span class="small muted">{{ count }} {{ "file" if count == 1 else "files" }}{% if sections %} · <span class="chg"><span class="a">+{{ added }}</span> <span class="d">−{{ removed }}</span></span> lines{% endif %}{% if binary %} · binary <span class="chg"><span class="a">+{{ binary.added }}</span> <span class="d">−{{ binary.removed }}</span></span>{% endif %}</span>
+        <span class="grow"></span>
+        {%- if viewed_count %}
+        <span class="small muted">{{ viewed_count }}</span>
+        {%- endif %}
+        {%- if may.review %}
+        {{ actions.review_pop(href, user.csrf, cursor, review_body, review_verdict, cancel, false, true, revision) }}
+        {%- endif %}
+      </div>
+      <div class="grid" style="grid-template-columns: 340px 1fr; gap: 16px; align-items: start">
+        <div class="panel" style="align-self: start" aria-label="Changed files">
+          <div class="ftree">
+            {%- set anchor_rows = true %}
+            {%- for folder in tree %}
+            {%- if folder.dir %}
+            <div class="dir">{{ folder.dir }}</div>
+            {%- endif %}
+            {%- for file in folder.rows %}{% include "file-row.html" %}
+            {%- endfor %}
+            {%- else %}
+            <div class="dim small" style="padding: 6px 12px">No files changed.</div>
+            {%- endfor %}
+          </div>
+        </div>
+        <div class="stack" style="gap: 14px">
+          {%- for diff in sections %}
+          {%- include "file-diff.html" %}
+          {%- endfor %}
+          {%- if undiffed and not late %}
+          <div class="panel"><div class="panel-body small muted">{{ undiffed }} more {{ "file" if undiffed == 1 else "files" }} below the first {{ max_diffs }}, listed in Changed files without a diff.</div></div>
+          {%- endif %}
+        </div>
+      </div>
+      {%- endif %}
+{% endblock %}

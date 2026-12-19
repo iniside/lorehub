@@ -1,0 +1,51 @@
+use super::route;
+use crate::http::Method;
+
+#[test]
+fn set_document_status_is_a_post_to_the_documents_status_path() {
+    let found = route("tracker.setDocumentStatus");
+    assert_eq!(found.method, Method::Post);
+    assert_eq!(found.path, "/tracker/projects/{id}/documents/status");
+}
+
+#[test]
+fn edit_plan_is_a_post_to_the_documents_plan_edit_path() {
+    let found = route("tracker.editPlan");
+    assert_eq!(found.method, Method::Post);
+    assert_eq!(found.path, "/tracker/projects/{id}/documents/plan-edit");
+}
+
+#[test]
+fn set_area_paths_is_a_post_to_the_areas_paths_path() {
+    let found = route("tracker.setAreaPaths");
+    assert_eq!(found.method, Method::Post);
+    assert_eq!(found.path, "/tracker/projects/{id}/areas/paths");
+}
+
+#[test]
+fn the_scope_ops_are_posts_to_the_scope_paths() {
+    let mode = route("tracker.setScopeMode");
+    assert_eq!(
+        (mode.method, mode.path),
+        (Method::Post, "/tracker/projects/{id}/scope/mode")
+    );
+    let scope = route("tracker.stepScope");
+    assert_eq!(
+        (scope.method, scope.path),
+        (Method::Post, "/tracker/projects/{id}/scope")
+    );
+}
+
+#[test]
+fn the_step_event_ops_are_posts_to_the_step_events_paths() {
+    let record = route("tracker.recordStepEvent");
+    assert_eq!(
+        (record.method, record.path),
+        (Method::Post, "/tracker/items/{key}/step-events")
+    );
+    let read = route("tracker.stepEvents");
+    assert_eq!(
+        (read.method, read.path),
+        (Method::Post, "/tracker/items/{key}/step-events/list")
+    );
+}

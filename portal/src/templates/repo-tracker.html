@@ -1,0 +1,19 @@
+{% extends "repo.html" %}
+{% set repo = project.repo %}
+{% block head %}
+  {{- super() }}
+  <style>
+    .key { font-family: var(--font-mono); font-weight: 600; color: var(--text); text-decoration: none; }
+    .quote { border-left: 3px solid var(--border); padding: 2px 10px; margin: 6px 0; color: var(--text-2); font-size: 13px; }
+    .tbl-toolbar a.filter-chip { text-decoration: none; }
+    .tbl-toolbar .menu { max-height: 320px; overflow-y: auto; min-width: 200px; }
+    .tbl-toolbar .menu-item { text-decoration: none; }
+  </style>
+{% endblock %}
+{% block crumb_tail %}{% block project_crumb %}<span class="cur">{{ project.crumb }}</span>{% endblock %}{% endblock %}
+{% block body %}
+      {%- if not user %}
+      <div class="banner info" style="margin-bottom: 12px"><div class="grow">You are not signed in. You see public projects only and cannot write. <a href="/login">Sign in</a> to create or change items.</div></div>
+      {%- endif %}
+      {%- block project_body %}{% endblock %}
+{%- endblock %}
