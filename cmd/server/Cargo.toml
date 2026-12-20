@@ -32,8 +32,8 @@ path = "src/main.rs"
 
 [features]
 default = ["profile-lorehub"]
-# desc: a Lore server: repositories, merge-request review, the project tracker, review notifications and the audit ledger
-profile-lorehub = ["lorehub", "review", "tracker", "audit", "notifications"]
+# desc: a Lore server: repositories, merge-request review, the project tracker, review notifications, outbound webhooks and the audit ledger
+profile-lorehub = ["lorehub", "review", "tracker", "audit", "notifications", "webhooks"]
 audit = ["dep:audit"]
 notifications = ["dep:notifications"]
 lorehub = ["dep:lorehub"]
@@ -56,6 +56,10 @@ authz = { workspace = true }
 lorehub = { workspace = true, optional = true }
 review = { workspace = true, optional = true }
 tracker = { workspace = true, optional = true }
+store = { workspace = true, optional = true }
+shipping = { workspace = true, optional = true }
+erp = { workspace = true, optional = true }
+webhooks = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 rustls = { workspace = true }
 anyhow = { workspace = true }

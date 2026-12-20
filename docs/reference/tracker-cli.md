@@ -72,7 +72,10 @@ access token goes to the child in `LORE_IDENTITY_TOKEN` only, and `LORE_ACCESS_T
 so an operator's credential cannot override the agent. The `--` must directly follow `lore`; only `--profile` may come before
 it (`--json` there is a usage error), and every word after it, `--json` and `--profile` included, goes to Lore unchanged,
 except the message of a signed command (below). The exit code is Lore's own (a signal-killed child exits 1). A profile
-with an inherited key is refused.
+with an inherited key is refused. A `--repository <dir>` or `--repository=<dir>` among the Lore words, up to a bare `--`,
+also sets the child's working directory to `<dir>`: a relative value is made absolute against the tracker's cwd and passed
+to Lore in that form, so Lore's own path arguments (`stage`) resolve against that directory. Without one the child runs in
+the tracker's cwd.
 
 `tracker lore [--profile <name>] [--task <key>] [--agent <type>] [--model <model>] -- <lore args...>` signs the commits it
 makes. Signed are `commit <message>`, `revision commit <message>` and `revision amend <message>` (Lore's message is a
@@ -93,6 +96,12 @@ limit in `docs/todo/tracker.md`). The profile's account is not changed by `--mod
 ready [--project <key>] [--limit <n>]
 project show [--project <key>]
 project repository [--project <key>] <repo-id | ->
+milestone list [--project <key>]
+milestone show <milestone> [--project <key>]
+milestone create <title> [--due <YYYY-MM-DD>] [--body <text> | --body-file <path|->] [--project <key>]
+milestone edit <milestone> (--expected-version <n> | --current) [--title <t>] [--due <d>] [--body <text> | --body-file <path|->]
+               [--clear description|due]... [--project <key>]
+milestone close|reopen|delete <milestone> (--expected-version <n> | --current) [--project <key>]
 claim <item> [--ttl <secs>] [--for <handle>] [--model <model>]
 unclaim [--claim <item>]
 renew [--claim <item>] [--ttl <secs>]
@@ -123,7 +132,7 @@ commits [--project <key>] [--model <m>] [--agent <a>] [--kind <k>] [--task <item
         [--by <user-id>] [--limit <n>] [--cursor <c>]
 state <item> <state> (--expected-version <n> | --current) [--subject <q>] [--what <t> --quote <t> [--by <h>]]
 set-fields <item> (--expected-version <n> | --current) [--title <t>] [--body <text> | --body-file <path|->]
-           [--type <t>] [--priority <p>] [--flag <f>]... [--area <name|id>] [--owner <h>] [--delegate <h>] [--clear <field>]...
+           [--type <t>] [--priority <p>] [--flag <f>]... [--area <name|id>] [--milestone <title|id>] [--owner <h>] [--delegate <h>] [--clear <field>]...
 link <item> <kind> <to-kind> <to>
 unlink <item> <kind> <to-kind> <to>
 ```
@@ -134,7 +143,10 @@ unlink <item> <kind> <to-kind> <to>
 - Writes name the user they act for with `--on-behalf-of`, else `TRACKER_ON_BEHALF_OF`, else the profile's, and the
   model with `--model`, else `TRACKER_MODEL`.
 - `set-fields` sends only the fields given; the repeated `--flag` values are the item's whole new set, and `--clear`
-  (`delegate`, `area`, `flags`, `body` or `priority`) empties a field.
+  (`delegate`, `area`, `flags`, `body`, `priority` or `milestone`) empties a field. `--milestone` puts the item on a
+  milestone of its project: a title (case-insensitive) or a uuid. A milestone the project lacks or one that is closed is
+  refused before any write, and `--milestone` with `--clear milestone` is a usage error. Given with other fields it is a second
+  call after the fields; if that call fails, the message ends "(the fields were set, at version <n>)".
 - `project show` prints the project's key, name, visibility, linked Lore repository and the actions the caller holds.
   `project repository <repo-id>` links the project to a Lore repository and `-` unlinks it. Linking needs project admin
   plus lorehub `admin` or `owner` on the repository; unlinking needs only project admin; a repository is linked to one
@@ -153,8 +165,12 @@ unlink <item> <kind> <to-kind> <to>
   `type`; `linked:<KEY-n>`; and words. `milestone:` takes a milestone title of the project, case-insensitive and
   double-quoted when it holds a space (`milestone:"Ashfall Alpha"`); a title the project lacks is Invalid and the error names
   the project's titles. `--fields` accepts `milestone` (the milestone's id and title); the default fields leave it out.
-- Milestones and duplicate pairs have no CLI command or flag. A milestone is created, edited, closed and set on an item in the
-  portal ([lore-portal](lore-portal.md)); `link` and `unlink` refuse kind `milestone` (Invalid). A merge of two items
+- `milestone list` prints the project's roadmap: each milestone with state, due date, done/total and the not-done counts, then
+  the count of open items on no milestone. `<milestone>` is a title, matched ignoring case, or an id, and closed milestones match.
+  `create`, `edit`, `close`, `reopen` and `delete` need write on the project; `--body` is the description, `--due` the due
+  date and `--clear description|due` empties one. `show` always tags an item on a milestone with `[<title>]`;
+  `list` does so only with `--fields milestone`.
+- Duplicate pairs have no CLI command or flag; `link` and `unlink` refuse kind `milestone` (Invalid). A merge of two items
   (`tracker.mergeItems`, project admin, portal only) leaves the merged item in state `duplicate` with a `duplicates` link to the
   survivor. The pair states `pending`, `dismissed`, `later` and `merged` belong to the portal's Duplicates page.
 - `state` moving an item out of `in-progress` deletes that claim from the local claim file, because the server
@@ -181,7 +197,7 @@ Format, checked by `tracker doc check` (a parse error is `<file>:<line>: <messag
   and sends no status; status lives in the tracker and is set with `doc status`;
 - step heading `### Step <id>: <title> [<tags>]`, after sync `### Step <id> (<KEY>-<n>): <title> [<tags>]`; `<id>` is
   `\d+[a-z]?` and unique, the file's order being the step order (ids need not ascend); tags are non-empty comma-separated `[A-Za-z0-9._-]+` tokens, checked against
-  `.agents/shared/plan-tags.toml` (found from the git root) only when that file exists;
+  `.agents/shared/plan-tags.toml` (found from the nearest ancestor holding `.git` or `.lore`) only when that file exists;
 - limits: body 512 KiB, 200 steps, step text 64 KiB, `<id>: <title>` 255 bytes;
 - the layout the server renders (`planmarkdown::render`): a blank line after the title and `Version:` lines, `Priority:`
   before `Area:` and a blank line after them, one blank line around every heading. Trailing spaces, extra blank lines and
@@ -349,7 +365,10 @@ task is a usage error. It needs no claim and writes nothing.
 
 - `start` reads `lore --json status --scan`: staged changes on `main` are 110 and a branch other than `main` or
   `swg-<n>` is 111. It saves the files already modified or untracked as the session's **baseline** for the task
-  (`steps/<profile>/<session>.json` beside the claim files; kept when the same task re-runs; a session with no file of its own adopts the newest
+  (`steps/<profile>/<session>/<TASK>.json` beside the claim files, one file per task so a session holding several tasks keeps
+  each baseline, the key upper-cased; a legacy `steps/<profile>/<session>.json` of an older binary is still read, never
+  written, when it names the task and no per-task file exists, and an adoption moves it to the per-task path; kept when
+  the same task re-runs; a session with no file of its own for the task adopts the newest
   file another session of the profile saved for the same task, moves it and that session's lease to its own session key and
   continues as a re-run, and a file for another task is never adopted; on the task branch with uncommitted work and no
   baseline it is 110), claims the task with `--model` (114 when someone else holds a live
@@ -437,6 +456,7 @@ in `.claude/settings.local.json`; before that, slots are off.
 slot list [--format text|json]
 slot release <n> [--force]
 main run -- <program> <args...>
+main commit --message-file <file> --paths-file <file>
 ```
 
 - A **lease** is `<config root>/slots/slot-<n>.json`: `slot`, `path`, `session`, `task`, `profile`, `since` and `state`
@@ -451,8 +471,23 @@ main run -- <program> <args...>
   outside the never paths; `--force` frees it regardless and leaves its branch and edits as they are.
 - `main run -- <program> <args...>` runs one command in the process cwd under `slots/main.lock`, the main-folder lock
   (an OS file lock; the holder's pid, command and time go to `slots/main.holder`, and a waiter says who holds it after
-  2 s), and exits with the command's code (1 when a signal killed it). The main session runs its Lore and git writes in
-  `G:/Projects/swarog` this way (the `lore-commit` skill), because `step finish` holds the same lock.
+  2 s), and exits with the command's code (1 when a signal killed it). `step finish` holds the same lock; the main
+  session's commit of named paths is `main commit` (the `lore-commit` skill).
+- `main commit --message-file <f> --paths-file <f>` is the main session's commit, in the process cwd (slot mode or not), under
+  the same lock held for the whole command. The cwd must be the main folder (`.lore` and the git toplevel, else 111
+  `not-main-folder`) and on Lore `main` (else 111 `wrong-branch`); both are checked before anything runs. The paths file
+  holds one path per line, relative to the main folder or absolute under it; the command writes the Lore `--targets` file
+  itself. A first-parent commit among HEAD's last 50 whose message equals the message file's text counts as the git part:
+  without one, a path in the file that is not changed in git is 141 `not-changed`, a staged path outside the file is 140
+  `staged-outside`, and else `git add -- <paths>` and `git commit --cleanup=verbatim -F <f> -- <paths>` run (the commit-msg
+  hook checks the subject). The Lore part is `sync main@LATEST`, `stage --targets`, `commit` with the git message
+  unchanged (no trailers added) and `push`, all run with the operator's own lore credentials, not a profile token (no
+  `LORE_IDENTITY_TOKEN`, the environment left as it is), resuming where an earlier run stopped: a head revision with the message that
+  is pushed is "already committed" (exit 0); one that is not pushed runs only the `push`. A Lore command that fails is 142
+  `lore-unfinished` with the rerun as `next`. A refused push (or a remote past the local head) is 132 `push-refused`: the
+  git commit and the local Lore revision exist, `next` is `tracker lore -- sync main@LATEST`, then `tracker lore -- push`,
+  and the command is not rerun. `git_safety_hook.py` reads the message file for the `Co-Authored-By` trailer, so write it in
+  an earlier call.
 - `step start` in a slot claims first (114 when another session holds the claim or has a step file for the task; only
   `--take-over` moves the claim, the step file and the lease to this session), then takes the slot. A `cloning` lease
   whose folder has no `.lore` is removed (`lore repository instance delete --repository <dir>`, else the directory is
@@ -486,6 +521,8 @@ Runbook for an implementer and a reviewer agent on one repository:
    `agent-implementer` holds the tracker item ops and the review ops list, openCounts, get, create, edit, ready,
    setReviewers, comment, resolve, viewed, viewedFiles, close, reopen, rules and overrideReview; `agent-reviewer` holds
    tracker reads and `tracker.comment`, and the review ops list, openCounts, get, comment, resolve, review, viewed, viewedFiles and rules.
+   Of the milestone ops the implementer holds `tracker.listMilestones`, `tracker.getMilestone` and `tracker.setItemMilestone`, the
+   reviewer the two reads; neither holds the milestone writes (create, edit, close, reopen, delete).
    Both hold `tracker.stepScope` and `tracker.stepEvents` and the implementer also `tracker.recordStepEvent`; neither holds `tracker.setAreaPaths`, `tracker.setScopeMode` or `review.setRules`. The implementer holds `tracker.syncDocument`, `tracker.setDocumentStatus` and `tracker.setFields` (so it can change a step task's title and text; after approval the step reads as edited after approval) but not `tracker.editPlan`, and approval needs project admin besides, so it neither edits the plan with `plan` nor approves it.
 4. `tracker agent session <agent> --profile <p> --lore-client <id>` as the human writes both token slots of profile `<p>`
    (`--lore-client` is the Lore login client id). A profile it creates carries the human's API key, marked inherited;
@@ -523,7 +560,7 @@ Human text by default, one JSON document with `--json`.
 | 2 | usage error |
 | 3 | `create` found likely duplicates and created nothing (`--json`: the `CreateResult` as sent) |
 | 110 | `step start` or `submit`: staged changes (on `main`, or outside the step), or uncommitted work on the task branch with no baseline for this session; `step start` in a slot: the newly taken slot has uncommitted changes (`slot-dirty`) |
-| 111 | working copy on the wrong branch (`step finish`: not on the target at the merge revision; with a slot lease: the cwd is not the main folder, or the main folder is not on the target) |
+| 111 | working copy on the wrong branch (`step finish`: not on the target at the merge revision; with a slot lease: the cwd is not the main folder, or the main folder is not on the target; `main commit`: the cwd is not the main folder, or it is not on `main`) |
 | 112 | `step submit` in enforce mode: changed files outside the task's area without an extension |
 | 113 | `step submit`: a never path in the changed set |
 | 114 | task claimed by someone else with a live lease (`submit`, `finish`: the caller holds no live claim on it; `step start` in a slot: another session's claim or step file, without `--take-over`) |
@@ -533,10 +570,12 @@ Human text by default, one JSON document with `--json`.
 | 122 | `review pass` and `review reject`: the source head moved since `review start` |
 | 123 | merge request draft or closed (`step status`, `step finish`; `submit` refuses a closed one) |
 | 130 | `step finish`: the merge has conflicts |
-| 132 | `step finish`: the push was refused because the target moved |
-| 140 | `step finish`: the git copy is blocked by staged changes outside the merge, or (`main-folder-dirty`) the main folder has local edits to files the merge changes |
+| 132 | `step finish`, `main commit`: the push was refused because the target moved |
+| 140 | `step finish`: the git copy is blocked by staged changes outside the merge, or (`main-folder-dirty`) the main folder has local edits to files the merge changes; `main commit` (`staged-outside`): staged changes outside the paths file |
+| 141 | `main commit` (`not-changed`): a path in the paths file is not changed in git; nothing was committed |
+| 142 | `main commit` (`lore-unfinished`): the git commit is made and a Lore command failed; `next` is the rerun |
 
-Codes 110 and above belong to the `step` and `review` commands (Step commands); `--json` prints the usual `error` object plus `state` and `next`. Existing commands, `mr merge` included, keep their codes.
+Codes 110 and above belong to the `step` and `review` commands (Step commands) and `main commit`; `--json` prints the usual `error` object plus `state` and `next`. Existing commands, `mr merge` included, keep their codes.
 
 `tracker lore` is the exception: its exit code is the Lore CLI's own, so a 2 or 3 there is Lore's, not tracker's; a child killed by a signal exits 1. Tracker's own refusals before the child starts (usage, no Lore session, inherited key) keep the codes above.
 

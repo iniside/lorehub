@@ -1,0 +1,49 @@
+[package]
+name = "store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[package.metadata.swarog]
+category = "economy"
+
+# The store impl module: owns schema `store` (catalog products and offers, stock levels,
+# reservations, orders and their lines). An impl crate — no OTHER module imports it; consumers use `storeapi`.
+[dependencies]
+lifecycle = { workspace = true }
+# The admin pages, contributed to controlplane::PROVIDER_SLOT.
+controlplane = { workspace = true }
+registry = { workspace = true }
+edge = { workspace = true }
+bus = { workspace = true }
+opsapi = { workspace = true }
+storeapi = { workspace = true }
+# The edge register_server faces of the four store contracts (its own glue).
+storerpc = { workspace = true }
+storeevents = { workspace = true }
+# The reservation sweep's raw subscription to `scheduler.fired`, guarding on its name.
+schedulerevents = { workspace = true }
+sqlx = { workspace = true }
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+# `bus::TxHandler` returns a `futures::future::BoxFuture`.
+futures = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+# The fake provider's webhook signature (HMAC-SHA256).
+ring = { workspace = true }
+# The fake provider's webhook secret is stored sealed under STORE_SECRETS_KEK.
+sealing = { workspace = true }
+# The webhook ingress and the fake's hosted page, mounted with `ctx.mount`.
+axum = { workspace = true }
+# The reconciliation worker's task, ticker and stop signal.
+tokio = { workspace = true }
+
+[dev-dependencies]
+# The paid-transition tests install asyncevents' `bus::Transport` to count the `store.order_paid` log rows.
+asyncevents = { workspace = true }
+testdb = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time"] }
+serde_json = { workspace = true }

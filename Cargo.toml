@@ -11,6 +11,7 @@ members = [
     "core/asyncevents",
     "core/invalidation",
     "core/remote",
+    "core/outbound",
     "core/push",
     "core/metrics",
     "core/httpmw",
@@ -52,12 +53,25 @@ members = [
     "api/review/api",
     "api/review/rpc",
     "api/review/events",
+    "api/store/api",
+    "api/store/rpc",
+    "api/store/events",
+    "api/shipping/api",
+    "api/shipping/rpc",
+    "api/shipping/events",
+    "api/webhooks/api",
+    "api/webhooks/rpc",
+    "api/webhooks/events",
     "modules/apikeys",
     "modules/gateway",
     "modules/accounts",
     "modules/audit",
     "modules/scheduler",
+    "modules/store",
+    "modules/shipping",
+    "modules/erp",
     "modules/notifications",
+    "modules/webhooks",
     "modules/authz",
     "modules/lorehub",
     "modules/review",
@@ -67,6 +81,7 @@ members = [
     "shared/lore-fragment",
     "shared/plan-markdown",
     "shared/shell-assign",
+    "shared/sealing",
     "portal",
     "cmd/server",
 ]
@@ -235,6 +250,7 @@ app = { path = "core/app" }
 asyncevents = { path = "core/asyncevents" }
 invalidation = { path = "core/invalidation" }
 remote = { path = "core/remote" }
+outbound = { path = "core/outbound" }
 push = { path = "core/push" }
 metrics = { path = "core/metrics" }
 httpmw = { path = "core/httpmw" }
@@ -278,9 +294,19 @@ lorehubevents = { path = "api/lorehub/events" }
 lorefragment = { path = "shared/lore-fragment" }
 planmarkdown = { path = "shared/plan-markdown" }
 shellassign = { path = "shared/shell-assign" }
+sealing = { path = "shared/sealing" }
 reviewapi = { path = "api/review/api" }
 reviewrpc = { path = "api/review/rpc" }
 reviewevents = { path = "api/review/events" }
+storeapi = { path = "api/store/api" }
+storerpc = { path = "api/store/rpc" }
+storeevents = { path = "api/store/events" }
+shippingapi = { path = "api/shipping/api" }
+shippingrpc = { path = "api/shipping/rpc" }
+shippingevents = { path = "api/shipping/events" }
+webhooksapi = { path = "api/webhooks/api" }
+webhooksrpc = { path = "api/webhooks/rpc" }
+webhooksevents = { path = "api/webhooks/events" }
 
 # ---- Generated ops catalog (neutral leaf data crate; imports nothing). ----
 opscatalog = { path = "opscatalog" }
@@ -291,7 +317,11 @@ gateway = { path = "modules/gateway" }
 accounts = { path = "modules/accounts" }
 audit = { path = "modules/audit" }
 scheduler = { path = "modules/scheduler" }
+store = { path = "modules/store" }
+shipping = { path = "modules/shipping" }
+erp = { path = "modules/erp" }
 notifications = { path = "modules/notifications" }
+webhooks = { path = "modules/webhooks" }
 authz = { path = "modules/authz" }
 lorehub = { path = "modules/lorehub" }
 review = { path = "modules/review" }

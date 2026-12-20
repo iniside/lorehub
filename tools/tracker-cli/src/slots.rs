@@ -23,6 +23,7 @@ use crate::args::{self, Args};
 use crate::config::{create_dirs, read_json, write_json, Env, Store};
 use crate::lore::{self, Runner};
 use crate::lore_steps::LoreSteps;
+use crate::step::EXIT_WRONG_BRANCH;
 use crate::step_start::parse_scan;
 use crate::step_submit::never;
 use crate::{emit, Ctx, Fail};
@@ -286,6 +287,23 @@ impl MainFolder for Cwd {
     }
 }
 
+/// Refuses a main folder that is not both the Lore working copy and the git toplevel, before `rerun` runs there.
+pub(crate) fn require_main_folder(main: &dyn MainFolder, what: &str, rerun: &str) -> Result<(), Fail> {
+    let dir = main.dir()?;
+    if dir.join(".lore").exists() && dir.join(".git").exists() {
+        return Ok(());
+    }
+    Err(Fail::Step {
+        code: EXIT_WRONG_BRANCH,
+        state: "not-main-folder".to_string(),
+        next: None,
+        message: format!(
+            "{what}: {} is not the main folder: it must hold `.lore` and be the git toplevel; run `{rerun}` there",
+            dir.display()
+        ),
+    })
+}
+
 /// Runs the program `TRACKER_SLOT_SWEEP` names, when set, with the freed slot's `target` folder; a failure is a warning.
 pub(crate) fn sweep(env: &Env, runner: &dyn Runner, slot: &Path, err: &mut dyn Write) {
     let Some(program) = env.get("TRACKER_SLOT_SWEEP") else {
@@ -361,7 +379,7 @@ pub fn release(ctx: &Ctx, args: &Args, rest: &[&str], out: &mut dyn Write, runne
         false => Some(LoreSteps {
             runner,
             program: lore::program(ctx),
-            token: lore::token(ctx)?,
+            token: Some(lore::token(ctx)?),
             dir: None,
         }),
     };

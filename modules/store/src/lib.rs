@@ -1,0 +1,515 @@
+//! `store` — the real-world shop: catalog products keyed `(source, external_ref)` with one
+//! offer each, per-product stock levels with a feeder-monotonic `source_rev`, and stock
+//! reservations with an expiry, orders with their lines and the paid transition, payment
+//! providers behind one trait (a registry keyed by name), the `fake` provider, the payment
+//! job outbox (refunds, checkout expiry), the webhook ingress with its inbox, and the
+//! reconciliation worker.
+//!
+//! Available stock is `store.available(product_id)`: the level minus the live (unexpired)
+//! reservations minus the committed paid lines. A reservation takes the product row locks in product-id order inside
+//! `store.reserve`, so two checkouts racing for the last unit cannot both win.
+
+mod admin;
+mod capabilities;
+mod catalog;
+pub mod conformance;
+mod fake;
+mod fulfillment;
+mod orders;
+mod payments;
+mod reconcile;
+mod refunds;
+mod rfc3339;
+mod secrets;
+mod service;
+mod stock;
+mod sweep;
+mod webhooks;
+
+pub use fake::{FakeAction, FakeProvider, FAKE};
+pub use orders::{PaidOutcome, VerifiedPayment, CHECKOUT_TTL};
+pub use payments::{
+    CheckoutOrder, PaymentProvider, PaymentStatus, ProviderError, ProviderFact, ProviderSession, RefundRequest,
+    SignedWebhook, StatusQuery, VerifiedEvent, VerifiedReversal, WebhookSink,
+};
+pub use refunds::{JobOutcome, ReversalOutcome, AUTO_REFUND_AFTER_ENV};
+pub(crate) use service::Service;
+pub use webhooks::WebhookOutcome;
+
+use std::sync::{Arc, Mutex, OnceLock};
+
+use async_trait::async_trait;
+use lifecycle::{Context, Ddl, Module};
+use sealing::Kek;
+use storeapi::{CatalogFeed, Fulfillment, Orders, Storefront};
+
+/// `offers_window_check` is matched by name in `catalog.rs` to answer `Status::Invalid`.
+const SCHEMA_DDL: &str = r#"
+CREATE SCHEMA IF NOT EXISTS store;
+
+CREATE TABLE IF NOT EXISTS store.products (
+	id           text        CONSTRAINT products_pkey PRIMARY KEY DEFAULT gen_random_uuid()::text,
+	source       text        NOT NULL CHECK (octet_length(source) BETWEEN 1 AND 32),
+	external_ref text        NOT NULL CHECK (octet_length(external_ref) BETWEEN 1 AND 128),
+	kind         text        NOT NULL CHECK (kind IN ('physical')),
+	title        text        NOT NULL CHECK (octet_length(title) BETWEEN 1 AND 200),
+	description  text        NOT NULL CHECK (octet_length(description) <= 4096),
+	retired_at   timestamptz,
+	created_at   timestamptz NOT NULL DEFAULT now(),
+	updated_at   timestamptz NOT NULL DEFAULT now(),
+	CONSTRAINT products_source_ref_key UNIQUE (source, external_ref)
+);
+
+CREATE TABLE IF NOT EXISTS store.offers (
+	product_id      text        CONSTRAINT offers_pkey PRIMARY KEY REFERENCES store.products (id),
+	price           bigint      NOT NULL CHECK (price BETWEEN 0 AND 1000000000),
+	price_source    text        NOT NULL CHECK (price_source IN ('fiat')),
+	currency        text        NOT NULL CHECK (currency ~ '^[A-Z]{3}$'),
+	available_from  timestamptz,
+	available_until timestamptz,
+	active          boolean     NOT NULL,
+	updated_at      timestamptz NOT NULL DEFAULT now(),
+	CONSTRAINT offers_window_check
+		CHECK (available_from IS NULL OR available_until IS NULL OR available_from < available_until)
+);
+
+CREATE TABLE IF NOT EXISTS store.stock_levels (
+	product_id text        CONSTRAINT stock_levels_pkey PRIMARY KEY REFERENCES store.products (id),
+	level      bigint      NOT NULL CHECK (level >= 0),
+	source_rev bigint      NOT NULL,
+	updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS store.reservations (
+	hold_id    text        NOT NULL CHECK (octet_length(hold_id) BETWEEN 1 AND 128),
+	product_id text        NOT NULL REFERENCES store.products (id),
+	quantity   bigint      NOT NULL CHECK (quantity > 0),
+	expires_at timestamptz NOT NULL,
+	CONSTRAINT reservations_pkey PRIMARY KEY (hold_id, product_id)
+);
+
+CREATE TABLE IF NOT EXISTS store.orders (
+	id              text        CONSTRAINT orders_pkey PRIMARY KEY,
+	user_id         text        NOT NULL CHECK (octet_length(user_id) BETWEEN 1 AND 128),
+	idempotency_key text        NOT NULL CHECK (octet_length(idempotency_key) BETWEEN 1 AND 128),
+	source          text        NOT NULL CHECK (octet_length(source) BETWEEN 1 AND 32),
+	state           text        NOT NULL
+		CHECK (state IN ('pending', 'paid', 'fulfilled', 'refunded', 'chargeback', 'cancelled')),
+	currency        text        NOT NULL CHECK (currency ~ '^[A-Z]{3}$'),
+	total           bigint      NOT NULL CHECK (total >= 0),
+	expires_at      timestamptz NOT NULL,
+	paid_provider   text,
+	payment_ref     text,
+	paid_at         timestamptz,
+	cancelled_at    timestamptz,
+	created_at      timestamptz NOT NULL DEFAULT now(),
+	updated_at      timestamptz NOT NULL DEFAULT now(),
+	CONSTRAINT orders_user_key_key UNIQUE (user_id, idempotency_key)
+);
+
+CREATE TABLE IF NOT EXISTS store.order_attention (
+	order_id text        NOT NULL REFERENCES store.orders (id),
+	reason   text        NOT NULL
+		CHECK (reason IN ('out_of_stock', 'paid_after_cancel', 'refund_failed', 'payment_mismatch')),
+	since    timestamptz NOT NULL DEFAULT now(),
+	CONSTRAINT order_attention_pkey PRIMARY KEY (order_id, reason)
+);
+
+CREATE TABLE IF NOT EXISTS store.payment_mismatches (
+	provider    text        NOT NULL,
+	payment_ref text        NOT NULL,
+	order_id    text        NOT NULL REFERENCES store.orders (id),
+	amount      bigint      NOT NULL,
+	currency    text        NOT NULL,
+	created_at  timestamptz NOT NULL DEFAULT now(),
+	CONSTRAINT payment_mismatches_pkey PRIMARY KEY (provider, payment_ref)
+);
+
+CREATE TABLE IF NOT EXISTS store.secrets (
+	name       text        CONSTRAINT secrets_pkey PRIMARY KEY,
+	nonce      bytea       NOT NULL,
+	sealed     bytea       NOT NULL,
+	updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS store.payment_sessions (
+	order_id     text        CONSTRAINT payment_sessions_pkey PRIMARY KEY REFERENCES store.orders (id),
+	provider     text        NOT NULL,
+	session_id   text,
+	redirect_url text,
+	created_at   timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS store.payment_jobs (
+	id              text        CONSTRAINT payment_jobs_pkey PRIMARY KEY DEFAULT gen_random_uuid()::text,
+	kind            text        NOT NULL CHECK (kind IN ('refund', 'expire_checkout')),
+	order_id        text        NOT NULL REFERENCES store.orders (id),
+	provider        text        NOT NULL,
+	ref             text        NOT NULL,
+	amount          bigint,
+	currency        text,
+	state           text        NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'done', 'parked')),
+	attempts        integer     NOT NULL DEFAULT 0,
+	generation      integer     NOT NULL DEFAULT 0,
+	next_attempt_at timestamptz NOT NULL DEFAULT now(),
+	last_error      text,
+	created_at      timestamptz NOT NULL DEFAULT now(),
+	updated_at      timestamptz NOT NULL DEFAULT now(),
+	CONSTRAINT payment_jobs_key UNIQUE (kind, provider, ref)
+);
+
+CREATE TABLE IF NOT EXISTS store.order_reversals (
+	order_id     text        NOT NULL REFERENCES store.orders (id),
+	reason       text        NOT NULL CHECK (reason IN ('refund', 'chargeback')),
+	provider     text        NOT NULL,
+	reversal_ref text        NOT NULL,
+	created_at   timestamptz NOT NULL DEFAULT now(),
+	CONSTRAINT order_reversals_pkey PRIMARY KEY (order_id, reason)
+);
+
+CREATE TABLE IF NOT EXISTS store.fulfillments (
+	order_id        text        CONSTRAINT fulfillments_pkey PRIMARY KEY REFERENCES store.orders (id),
+	fulfiller       text        NOT NULL,
+	idempotency_key text        NOT NULL,
+	created_at      timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS store.fake_sessions (
+	id         text        CONSTRAINT fake_sessions_pkey PRIMARY KEY DEFAULT gen_random_uuid()::text,
+	order_id   text        NOT NULL,
+	amount     bigint      NOT NULL,
+	currency   text        NOT NULL,
+	expires_at timestamptz NOT NULL,
+	state      text        NOT NULL DEFAULT 'open'
+		CHECK (state IN ('open', 'paid', 'expired', 'refunded', 'chargeback')),
+	created_at timestamptz NOT NULL DEFAULT now(),
+	updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS store.fake_refunds (
+	idempotency_key text        CONSTRAINT fake_refunds_pkey PRIMARY KEY,
+	session_id      text        NOT NULL,
+	reversal_ref    text,
+	rejected        text,
+	created_at      timestamptz NOT NULL DEFAULT now(),
+	CHECK ((reversal_ref IS NULL) <> (rejected IS NULL))
+);
+
+CREATE TABLE IF NOT EXISTS store.webhook_inbox (
+	provider    text        NOT NULL,
+	event_id    text        NOT NULL,
+	order_id    text,
+	received_at timestamptz NOT NULL DEFAULT now(),
+	CONSTRAINT webhook_inbox_pkey PRIMARY KEY (provider, event_id)
+);
+
+CREATE TABLE IF NOT EXISTS store.early_reversals (
+	provider     text        NOT NULL,
+	payment_ref  text        NOT NULL,
+	reason       text        NOT NULL CHECK (reason IN ('refund', 'chargeback')),
+	order_id     text        NOT NULL REFERENCES store.orders (id),
+	reversal_ref text        NOT NULL,
+	created_at   timestamptz NOT NULL DEFAULT now(),
+	CONSTRAINT early_reversals_pkey PRIMARY KEY (provider, payment_ref, reason)
+);
+
+CREATE TABLE IF NOT EXISTS store.payment_checks (
+	order_id        text        CONSTRAINT payment_checks_pkey PRIMARY KEY REFERENCES store.orders (id),
+	provider        text        NOT NULL,
+	attempts        integer     NOT NULL DEFAULT 0,
+	generation      integer     NOT NULL DEFAULT 0,
+	next_attempt_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS store.session_takeovers (
+	order_id        text        NOT NULL REFERENCES store.orders (id),
+	provider        text        NOT NULL,
+	attempts        integer     NOT NULL DEFAULT 0,
+	next_attempt_at timestamptz NOT NULL,
+	CONSTRAINT session_takeovers_pkey PRIMARY KEY (order_id, provider)
+);
+
+CREATE TABLE IF NOT EXISTS store.order_lines (
+	order_id     text    NOT NULL REFERENCES store.orders (id),
+	idx          integer NOT NULL CHECK (idx >= 0),
+	product_id   text    NOT NULL REFERENCES store.products (id),
+	kind         text    NOT NULL,
+	external_ref text    NOT NULL,
+	title        text    NOT NULL,
+	quantity     bigint  NOT NULL CHECK (quantity > 0),
+	unit_price   bigint  NOT NULL CHECK (unit_price >= 0),
+	committed    boolean NOT NULL DEFAULT false,
+	CONSTRAINT order_lines_pkey PRIMARY KEY (order_id, idx)
+);
+"#;
+
+const FUNCTIONS_DDL: &str = r#"
+CREATE OR REPLACE FUNCTION store.available(p_product text) RETURNS bigint
+LANGUAGE sql STABLE AS $fn$
+	SELECT COALESCE((SELECT s.level FROM store.stock_levels s WHERE s.product_id = p_product), 0)
+	     - COALESCE((SELECT sum(r.quantity) FROM store.reservations r
+	                  WHERE r.product_id = p_product AND r.expires_at > now()), 0)::bigint
+	     - COALESCE((SELECT sum(l.quantity) FROM store.order_lines l
+	                  WHERE l.product_id = p_product AND l.committed), 0)::bigint
+$fn$;
+
+CREATE OR REPLACE FUNCTION store.reserve(
+	p_hold text, p_products text[], p_quantities bigint[], p_ttl_seconds double precision
+) RETURNS text
+LANGUAGE plpgsql VOLATILE AS $fn$
+DECLARE
+	v_id text;
+BEGIN
+	-- Locks in product-id order, so multi-line holds over the same products never deadlock.
+	PERFORM 1 FROM store.products p WHERE p.id = ANY (p_products) ORDER BY p.id FOR NO KEY UPDATE;
+
+	SELECT l.pid INTO v_id FROM unnest(p_products) AS l(pid)
+	  LEFT JOIN store.products p ON p.id = l.pid
+	 WHERE p.id IS NULL ORDER BY l.pid LIMIT 1;
+	IF v_id IS NOT NULL THEN
+		RETURN 'unknown:' || v_id;
+	END IF;
+
+	SELECT p.id INTO v_id FROM store.products p
+	 WHERE p.id = ANY (p_products) AND p.retired_at IS NOT NULL ORDER BY p.id LIMIT 1;
+	IF v_id IS NOT NULL THEN
+		RETURN 'retired:' || v_id;
+	END IF;
+
+	SELECT l.pid INTO v_id
+	  FROM (SELECT u.pid, sum(u.qty) AS qty FROM unnest(p_products, p_quantities) AS u(pid, qty)
+	         GROUP BY u.pid) l
+	 WHERE store.available(l.pid) < l.qty ORDER BY l.pid LIMIT 1;
+	IF v_id IS NOT NULL THEN
+		RETURN 'short:' || v_id;
+	END IF;
+
+	INSERT INTO store.reservations (hold_id, product_id, quantity, expires_at)
+	SELECT p_hold, u.pid, sum(u.qty), now() + make_interval(secs => p_ttl_seconds)
+	  FROM unnest(p_products, p_quantities) AS u(pid, qty)
+	 GROUP BY u.pid;
+	RETURN 'ok';
+END
+$fn$;
+"#;
+
+#[derive(Default)]
+pub struct StoreModule {
+    svc: OnceLock<Arc<Service>>,
+    fake: OnceLock<Arc<FakeProvider>>,
+    kek: OnceLock<Option<Kek>>,
+    worker: Mutex<Option<(tokio::sync::watch::Sender<bool>, tokio::task::JoinHandle<()>)>>,
+}
+
+/// The KEK the store's secrets are sealed under; unset refuses secret writes and leaves the fake
+/// provider unregistered.
+pub const SECRETS_KEK_ENV: &str = "STORE_SECRETS_KEK";
+
+impl StoreModule {
+    pub fn new() -> StoreModule {
+        StoreModule::default()
+    }
+
+    pub(crate) fn svc(&self) -> Arc<Service> {
+        self.svc
+            .get()
+            .expect("store.register must run before init/migrate")
+            .clone()
+    }
+}
+
+#[async_trait]
+impl Module for StoreModule {
+    fn name(&self) -> &str {
+        "store"
+    }
+
+    fn requires(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn register(&self, ctx: &Context) -> anyhow::Result<()> {
+        let pool = ctx
+            .db()
+            .ok_or_else(|| anyhow::anyhow!("store requires a DB pool"))?
+            .clone();
+        let auto_refund_after = refunds::auto_refund_after(std::env::var(AUTO_REFUND_AFTER_ENV).ok().as_deref())?;
+        let svc = Arc::new(Service::new(pool.clone(), ctx.bus().clone(), auto_refund_after));
+        self.svc
+            .set(svc.clone())
+            .map_err(|_| anyhow::anyhow!("store.register ran twice"))?;
+        let kek = Kek::from_env_value(SECRETS_KEK_ENV, std::env::var_os(SECRETS_KEK_ENV))?;
+        let _ = self.kek.set(kek);
+        let fake = Arc::new(FakeProvider::unkeyed(pool, ""));
+        fake.set_sink(Arc::new(webhooks::InProcessSink(Arc::downgrade(&svc))));
+        let _ = self.fake.set(fake);
+        ctx.registry()
+            .provide::<dyn Storefront>(storeapi::storefront_rpc::REGISTRY_KEY, svc.clone());
+        ctx.registry()
+            .provide::<dyn CatalogFeed>(storeapi::catalog_feed_rpc::REGISTRY_KEY, svc.clone());
+        ctx.registry()
+            .provide::<dyn Orders>(storeapi::orders_rpc::REGISTRY_KEY, svc.clone());
+        ctx.registry()
+            .provide::<dyn Fulfillment>(storeapi::fulfillment_rpc::REGISTRY_KEY, svc);
+        Ok(())
+    }
+
+    async fn migrate(&self, ctx: &Context) -> anyhow::Result<()> {
+        let pool = ctx.db().ok_or_else(|| anyhow::anyhow!("store requires a DB pool"))?;
+        Ddl::new(pool)
+            .sql(SCHEMA_DDL)
+            .sql(FUNCTIONS_DDL)
+            .index(
+                "store.reservations_product_idx",
+                "CREATE INDEX reservations_product_idx ON store.reservations (product_id, expires_at)",
+            )
+            .index(
+                "store.reservations_expires_idx",
+                "CREATE INDEX reservations_expires_idx ON store.reservations (expires_at)",
+            )
+            .index(
+                "store.order_lines_committed_idx",
+                "CREATE INDEX order_lines_committed_idx ON store.order_lines (product_id) WHERE committed",
+            )
+            .index(
+                "store.orders_pending_expiry_idx",
+                "CREATE INDEX orders_pending_expiry_idx ON store.orders (expires_at) WHERE state = 'pending'",
+            )
+            .index(
+                "store.orders_user_created_idx",
+                "CREATE INDEX orders_user_created_idx ON store.orders (user_id, created_at DESC, id DESC)",
+            )
+            .index(
+                "store.payment_jobs_due_idx",
+                "CREATE INDEX payment_jobs_due_idx ON store.payment_jobs (next_attempt_at) WHERE state = 'pending'",
+            )
+            .index(
+                "store.order_attention_reason_idx",
+                "CREATE INDEX order_attention_reason_idx ON store.order_attention (reason, since)",
+            )
+            .index(
+                "store.orders_payment_idx",
+                "CREATE INDEX orders_payment_idx ON store.orders (paid_provider, payment_ref) WHERE payment_ref IS NOT NULL",
+            )
+            .index(
+                "store.fake_sessions_order_idx",
+                "CREATE INDEX fake_sessions_order_idx ON store.fake_sessions (order_id)",
+            )
+            .index(
+                "store.payment_checks_due_idx",
+                "CREATE INDEX payment_checks_due_idx ON store.payment_checks (next_attempt_at)",
+            )
+            .index(
+                "store.session_takeovers_due_idx",
+                "CREATE INDEX session_takeovers_due_idx ON store.session_takeovers (next_attempt_at)",
+            )
+            .run()
+            .await
+    }
+
+    fn init(&self, ctx: &Context) -> anyhow::Result<()> {
+        let sweep: Arc<dyn bus::TxHandler> = Arc::new(sweep::ReservationSweep);
+        ctx.bus()
+            .on_tx_raw(sweep::RESERVATIONS_SUB, schedulerevents::FIRED.topic(), sweep);
+
+        let svc = self.svc();
+        let reconcile: Arc<dyn bus::TxHandler> = Arc::new(reconcile::ReconcileSweep {
+            auto_refund_after: svc.auto_refund_after,
+        });
+        ctx.bus()
+            .on_tx_raw(reconcile::RECONCILE_SUB, schedulerevents::FIRED.topic(), reconcile);
+        let fake = self
+            .fake
+            .get()
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("store.register must run before init"))?;
+        let provider: Arc<dyn controlplane::Provider> = Arc::new(admin::StoreAdmin::new(
+            svc.clone(),
+            fake.clone(),
+            self.kek.get().cloned().flatten(),
+        ));
+        ctx.contribute(controlplane::PROVIDER_SLOT, provider);
+        ctx.mount(webhooks::router(svc.clone(), Some(fake)));
+        for op in storeapi::storefront_rpc::operations(svc.clone()) {
+            ctx.contribute(opsapi::SLOT, op.operation);
+            ctx.contribute(opsapi::BINDING_SLOT, op.binding);
+            ctx.contribute(opsapi::LOCAL_SLOT, op.local);
+        }
+        ctx.contribute(
+            edge::EDGE_SLOT,
+            edge::EdgeReg::new(move |server| {
+                storerpc::storefront_rpc::register_server(server, svc.clone());
+                storerpc::catalog_feed_rpc::register_server(server, svc.clone());
+                storerpc::orders_rpc::register_server(server, svc.clone());
+                storerpc::fulfillment_rpc::register_server(server, svc);
+            }),
+        );
+        ctx.contribute(
+            opsapi::DESCRIBE_SLOT,
+            opsapi::DescribeManifest::concat([
+                storerpc::storefront_rpc::describe(),
+                storerpc::catalog_feed_rpc::describe(),
+                storerpc::orders_rpc::describe(),
+                storerpc::fulfillment_rpc::describe(),
+            ]),
+        );
+        Ok(())
+    }
+
+    async fn start(&self, _ctx: &Context) -> anyhow::Result<()> {
+        if let (Some(fake), Some(Some(kek))) = (self.fake.get(), self.kek.get()) {
+            arm_fake(&self.svc(), fake, kek).await;
+        }
+        let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+        let task = reconcile::spawn_worker(self.svc(), stop_rx);
+        *self.worker.lock().unwrap() = Some((stop_tx, task));
+        Ok(())
+    }
+
+    async fn stop(&self, _ctx: &Context) -> anyhow::Result<()> {
+        let worker = self.worker.lock().unwrap().take();
+        if let Some((stop_tx, task)) = worker {
+            reconcile::stop_worker(stop_tx, task).await;
+        }
+        Ok(())
+    }
+}
+
+/// Keys the fake with its sealed webhook secret and registers it; returns whether it is registered.
+pub(crate) async fn arm_fake(svc: &Service, fake: &Arc<FakeProvider>, kek: &Kek) -> bool {
+    match secrets::load_secret(&svc.pool, kek, secrets::FAKE_WEBHOOK_SECRET).await {
+        Ok(Some(secret)) => {
+            fake.set_secret(secret.as_bytes());
+            if svc.provider(FAKE).is_some() {
+                return true;
+            }
+            match svc.add_provider(fake.clone()) {
+                Ok(()) => true,
+                Err(e) => {
+                    tracing::warn!(error = %e.msg, "store: the fake provider was not registered");
+                    false
+                }
+            }
+        }
+        Ok(None) => false,
+        Err(e) => {
+            tracing::warn!(error = %e, "store: the fake provider stays unregistered");
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+mod capability_tests;
+#[cfg(test)]
+mod order_tests;
+#[cfg(test)]
+mod payment_tests;
+#[cfg(test)]
+mod secret_tests;
+#[cfg(test)]
+mod stock_tests;
+#[cfg(test)]
+mod tests;
+#[cfg(test)]
+mod webhook_tests;

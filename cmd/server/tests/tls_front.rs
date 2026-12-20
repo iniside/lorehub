@@ -212,11 +212,13 @@ fn spawn_server(dir: &Path, mode: &str, tls_env: &[(&str, &Path)], http_port: u1
         .env("CLIENT_EDGE_ADDR", format!("127.0.0.1:{quic_port}"))
         .env("DATABASE_URL", testdb::dsn())
         .env("ACCOUNTS_SIGNING_KEK", testdb::DEV_ACCOUNTS_SIGNING_KEK)
+        .env("WEBHOOKS_SECRETS_KEK", testdb::DEV_WEBHOOKS_SECRETS_KEK)
         // lorehub's migrate requires it; the value is processctl::PROOF_LORE_LOGIN_AUDIENCE.
         .env("LORE_LOGIN_AUDIENCE", "lore-cli")
         .env("DATABASE_POOL_MAX_CONNECTIONS", "4")
         .env("MAIL_PROVIDER", "log")
-        .env("MAIL_FROM", "dev@localhost");
+        .env("MAIL_FROM", "dev@localhost")
+        .env("ERP_PROVIDER", "fake");
     for (key, path) in tls_env {
         cmd.env(key, path);
     }

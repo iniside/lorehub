@@ -16,6 +16,8 @@ mod items;
 mod login;
 mod lore;
 mod lore_steps;
+mod main_commit;
+mod milestones;
 mod mr;
 mod plan;
 mod plan_cmd;
@@ -107,6 +109,12 @@ commands:
   agent disable|enable|delete <agent>
   project show [--project <key>]
   project repository [--project <key>] <repo-id | ->
+  milestone list [--project <key>]   (the roadmap: each milestone with state, due date, done/total and the not-done counts, then the count of open items on none)
+  milestone show <milestone> [--project <key>]   (a title, matched ignoring case, or an id)
+  milestone create <title> [--due <YYYY-MM-DD>] [--body <text> | --body-file <path|->] [--project <key>] [--on-behalf-of <user>] [--model <m>]
+  milestone edit <milestone> (--expected-version <n> | --current) [--title <t>] [--due <d>] [--body <text> | --body-file <path|->]
+            [--clear description|due]... [--project <key>] [--on-behalf-of <user>] [--model <m>]
+  milestone close|reopen|delete <milestone> (--expected-version <n> | --current) [--project <key>] [--on-behalf-of <user>] [--model <m>]
   mr list [--repo <id> | --project <key>] [--state open|draft|merged|closed|all]
   mr show <id>
   mr rules [--repo <id> | --project <key>]
@@ -144,6 +152,8 @@ commands:
   slot release <n> [--force]   (clears the slot's task when its working copy has no change outside the never paths;
          --force clears it regardless and leaves the slot's branch and edits as they are)
   main run -- <program> <args...>   (runs one command in the current directory under the main-folder lock; exits with its code)
+  main commit --message-file <f> --paths-file <f>   (under the main-folder lock: git add and commit of the listed paths,
+         skipped when a recent first-parent commit has the message, then lore sync, stage --targets, commit, push)
   ready [--project <key>] [--limit <n>]
   claim <item> [--ttl <secs>] [--for <handle>] [--model <model>]
   unclaim [--claim <item>]
@@ -170,7 +180,7 @@ commands:
   plan move-step <slug> <id> [--after <id>] [--project <key>] [--expected-version <n>]
   plan tags <slug> <id> --tag <t> [--tag <t>]... [--project <key>] [--expected-version <n>]
          (edit a structured plan on the server; without --expected-version the current version is read first; the tags are
-         checked against .agents/shared/plan-tags.toml at the git root of the current directory; move-step without --after
+         checked against .agents/shared/plan-tags.toml at the git or Lore root of the current directory; move-step without --after
          places the step first)
   show <item>
   list [--project <key>] [--query <q>] [--fields <a,b>] [--cursor <c>] [--limit <n>]
@@ -181,7 +191,8 @@ commands:
          [--limit <n>] [--cursor <c>]   (pushed commits, newest push first)
   state <item> <state> (--expected-version <n> | --current) [--subject <q>] [--what <t> --quote <t> [--by <h>]]
   set-fields <item> (--expected-version <n> | --current) [--title <t>] [--body <text> | --body-file <path|->]
-         [--type <t>] [--priority <p>] [--flag <f>]... [--area <name|id>] [--owner <h>] [--delegate <h>] [--clear <field>]...
+         [--type <t>] [--priority <p>] [--flag <f>]... [--area <name|id>] [--milestone <title|id>] [--owner <h>]
+         [--delegate <h>] [--clear <field>]...
   link <item> <kind> <to-kind> <to>
   unlink <item> <kind> <to-kind> <to>
   lore [--profile <name>] [--task <item>] [--agent <type>] [--model <m>] -- <lore args...>   (runs LORE_BIN, else lore on PATH,
@@ -190,7 +201,8 @@ commands:
 
 Writes name the user they act for with --on-behalf-of, else TRACKER_ON_BEHALF_OF, else the profile's, and the
 model with --model, else TRACKER_MODEL. set-fields leaves a field not given unchanged; its repeated
---flag values are the whole new set and --clear (delegate, area, flags, body or priority) empties a field. create exits 3 when it found likely duplicates and created nothing.
+--flag values are the whole new set and --clear (delegate, area, flags, body, priority or milestone) empties a field; --milestone puts the item on a milestone of its project
+(a second call after the fields, never together with --clear milestone). create exits 3 when it found likely duplicates and created nothing.
 step commands exit 0 or with their state's code: 110 staged changes at start, or uncommitted work on the task branch
 without the session's baseline, or a newly taken slot with uncommitted changes, 111 working copy on the wrong branch, 112 files outside the task's area in enforce mode,
 113 a never path (*.pyc, __pycache__/, .claude/launch.json, .claude/settings.local.json, target/, .env*, *.pem, *.key),
@@ -257,6 +269,7 @@ fn dispatch(ctx: &Ctx, args: &args::Args, out: &mut dyn Write, err: &mut dyn Wri
         }
         ["lore", rest @ ..] => lore::lore(ctx, args, rest, &lore::Process),
         ["main", "run", rest @ ..] => slots::main_run(ctx, args, rest, err),
+        ["main", "commit", rest @ ..] => main_commit::main_commit(ctx, args, rest, out, err),
         _ => command(ctx, args, &words, out, err).map(|()| 0),
     }
 }
@@ -279,6 +292,12 @@ fn command(ctx: &Ctx, args: &args::Args, words: &[&str], out: &mut dyn Write, er
         ["agent", verb @ ("disable" | "enable" | "delete"), rest @ ..] => agent::change(ctx, args, verb, rest, out),
         ["project", "show", rest @ ..] => projects::show(ctx, args, rest, out),
         ["project", "repository", rest @ ..] => projects::repository(ctx, args, rest, out),
+        ["milestone", "list", rest @ ..] => milestones::list(ctx, args, rest, out),
+        ["milestone", "show", rest @ ..] => milestones::show(ctx, args, rest, out),
+        ["milestone", "create", rest @ ..] => milestones::create(ctx, args, rest, out),
+        ["milestone", "edit", rest @ ..] => milestones::edit(ctx, args, rest, out),
+        ["milestone", verb @ ("close" | "reopen"), rest @ ..] => milestones::change_state(ctx, args, verb, rest, out),
+        ["milestone", "delete", rest @ ..] => milestones::delete(ctx, args, rest, out),
         ["mr", "list", rest @ ..] => mr::list(ctx, args, rest, out),
         ["mr", "show", rest @ ..] => mr::show(ctx, args, rest, out),
         ["mr", "rules", rest @ ..] => mr::rules(ctx, args, rest, out),

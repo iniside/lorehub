@@ -11,8 +11,8 @@
 //!
 //! Two carve-outs, both required to keep the fortress/demos rules holding
 //! textually AND transitively through `tools/checkmodules`:
-//!   - **`demos/webui` is EXCLUDED here.** `main.rs` pushes it onto the returned
-//!     `Vec` itself, after calling `modules()`. If this crate imported `webui`,
+//!   - **`demos/webui` and `demos/shop` are EXCLUDED here.** `main.rs` pushes them onto the returned
+//!     `Vec` itself, after calling `modules()`. If this crate imported `webui` or `shop`,
 //!     `checkmodules → server (this lib)` would become a second consumer of a
 //!     `demos/*` crate, breaking archcheck's "demos importable ONLY by cmd/server"
 //!     rule (the rule can't tell "cmd/server's OWN main" from "a tool that merely
@@ -93,6 +93,14 @@ pub fn modules(
         Box::new(review::Review::new()), // merge requests on Lore branches: schema "review", consumes authz, lorehub and accounts capabilities
         #[cfg(feature = "tracker")]
         Box::new(tracker::Tracker::new()), // projects, members and areas: schema "tracker", declares the tracker resource kind with authz, consumes accounts' Directory
+        #[cfg(feature = "store")]
+        Box::new(store::StoreModule::new()), // real-world shop: schema "store", catalog, stock, orders and payment providers
+        #[cfg(feature = "shipping")]
+        Box::new(shipping::ShippingModule::new()), // delivery address and shipment of a store order: schema "shipping", consumes store's Orders and Fulfillment
+        #[cfg(feature = "erp")]
+        Box::new(erp::ErpModule::new()), // ERP integration: schema "erp", sends paid orders out and syncs products, stock and pickings in
+        #[cfg(feature = "webhooks")]
+        Box::new(webhooks::WebhooksModule::new()), // outbound webhooks: schema "webhooks", consumes authz, fans events out to subscribers' URLs
         Box::new(gw), // HTTP + client QUIC front, auth-once (real accounts sessions)
     ]
 }
